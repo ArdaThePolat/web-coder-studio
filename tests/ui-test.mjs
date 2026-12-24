@@ -1,0 +1,164 @@
+// Drives the interface in headless Chrome against the mock server: every feature that needs no model.
+//   npm i && node tests/ui-test.mjs        CHROME=<path> picks another Chrome;  SHOTS=<dir> keeps pictures
+import puppeteer from 'puppeteer-core'; import { spawn } from 'child_process'; import fs from 'fs'; import os from 'os'; import path from 'path';
+const chrome = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', port = 8795, shots = process.env.SHOTS;
+const mock = spawn(process.execPath, [new URL('mock-server.mjs', import.meta.url).pathname, String(port)], { env: { ...process.env, PACE: '4' } });
+await new Promise((r) => mock.stdout.once('data', r));
+const b = await puppeteer.launch({ executablePath: chrome, headless: true, defaultViewport: { width: 1360, height: 860 } });
+let failed = 0; const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const ok = (name, yes, more = '') => { if (!yes) failed++; console.log((yes ? 'ok    ' : 'FAIL  ') + name + (yes || more === '' ? '' : '  [' + String(more).slice(0, 300) + ']')); };
+
+/** A fresh browser profile with the studio open. */
+async function studio() {
+  const ctx = await b.createBrowserContext(), g = await ctx.newPage(); g.errors = [];
+  g.on('pageerror', (e) => { if (!/missing/.test(e.message)) g.errors.push(e.message); });      // 'missing' is a test's own
+  await g.goto(`http://localhost:${port}/`); await g.waitForFunction(() => document.querySelector('#engine').hidden && window.studio);
+  g.text = (s) => g.$eval(s, (e) => e.innerText); g.frame2 = () => g.frames().find((f) => f.parentFrame());
+  g.submit = async (t) => { await g.$eval('#ask', (e) => { e.value = ''; }); await g.type('#ask', t); await g.click('#send'); };
+  g.version = (n) => g.waitForFunction((n) => document.querySelector('#version').textContent === `Version ${n} of ${n}` && !document.querySelector('#send').classList.contains('stop'), { timeout: 15000 }, n);
+  g.shown = async (t) => { for (let i = 0; i < 60; i++) { const s = await g.frame2()?.evaluate(() => document.body.innerText).catch(() => ''); if (s?.includes(t)) return true; await wait(100); } return false; };
+  g.shot = (n) => shots && g.screenshot({ path: path.join(shots, n + '.png') });
+  return g;
+}
+
+const parts = {
+  async build() {
+    const g = await studio();
+    await g.submit('Make a year in review');
+    await wait(500); ok('drafts appear while the page is written', await g.shown('A steady first quarter')); await g.shot('writing');
+    await g.version(1); ok('the finished page is shown', await g.shown('Save a note'));
+    const f = g.frame2();
+    ok('the chart is drawn', await f.evaluate(() => !!Chart.getChart(document.querySelector('canvas'))));
+    ok('the page cannot reach the studio', await f.evaluate(() => { try { return !parent.document; } catch { return true; } }));
+    await f.evaluate(() => document.querySelector('button').click()); await wait(100);
+    ok('localStorage works in the preview', (await f.evaluate(() => document.body.innerText)).includes('Saved 1 times'));
+    await f.evaluate(() => document.querySelector('a').click()); await wait(200);
+    ok('a # link stays on the page', g.frame2().url().startsWith('blob:') && await g.shown('Save a note'));
+    // point at the heading and change only that section
+    await g.click('#pick'); const at = await (await g.$('#sheet iframe')).boundingBox();
+    await g.mouse.move(at.x + 200, at.y + 60); await wait(100); await g.shot('point'); await g.mouse.click(at.x + 200, at.y + 60); await wait(200);
+    ok('pointing names the section', (await g.text('#chips')).startsWith('Hero'), await g.text('#chips'));
+    await g.submit('Say it differently, in another colour'); await g.version(2);
+    ok('only that section changed', await g.shown('Changed by the mock') && await g.shown('Cups sold by month'));
+    ok('its new CSS applies', await g.frame2().evaluate(() => getComputedStyle(document.querySelector('h1')).color) === 'rgb(194, 65, 12)');
+    await g.click('#older'); ok('an older version comes back', await g.shown('A steady first quarter'));
+    ok('nothing went wrong in the studio', !g.errors.length, g.errors.join()); 
+    await wait(600); await g.reload(); await g.waitForFunction(() => window.studio && document.querySelector('#version').textContent);
+    ok('the page is still there after a restart', await g.text('#version') === 'Version 1 of 2' && await g.shown('A steady first quarter'));
+  },
+  async mistakes() {
+    const g = await studio(); await g.submit('Make a page'); await g.version(1);
+    await g.click('[data-tab=code]'); await g.waitForFunction(() => document.querySelector('#code-text').value.includes('function Hero'));
+    const set = (a, b) => g.$eval('#code-text', (e, a, b) => { e.value = e.value.replace(a, b); e.dispatchEvent(new Event('input')); }, a, b);
+    await g.shot('code'); await set('</h1>', ''); await wait(100); await g.click('#code-run'); await g.click('[data-tab=preview]'); await wait(200);
+    ok('a syntax error is explained with its line', /mistake on line \d+/.test(await g.text('#cover')), await g.text('#cover')); await g.shot('mistake');
+    await g.click('[data-tab=code]'); await set('quarter', 'quarter</h1>'); await g.click('#code-run'); await g.click('[data-tab=preview]');
+    ok('fixing it by hand brings the page back', await g.shown('A steady first quarter') && await g.text('#cover') === '');
+    await g.click('[data-tab=code]'); await set('<Hero />', '<Hero />{missing.value}'); await g.click('#code-run'); await g.click('[data-tab=preview]'); await wait(1500);
+    ok('an error while running is reported', /missing is not defined/.test(await g.text('#problems').catch(() => '')) && !!(await g.$('#problems button')));
+    ok('nothing went wrong in the studio', !g.errors.length, g.errors.join());
+  },
+  async data() {
+    const g = await studio(), file = path.join(os.tmpdir(), 'studio-test.csv');
+    fs.writeFileSync(file, 'month,region,units,price\n' + Array.from({ length: 24 }, (_, i) => `2026-${String((i % 12) + 1).padStart(2, '0')},${i < 12 ? 'North' : 'South'},${100 + i * 7},${(4 + i / 10).toFixed(2)}`).join('\n'));
+    await (await g.$('#file')).uploadFile(file); await g.waitForFunction(() => document.querySelector('#chips').innerText.includes('24 rows'));
+    await g.click('[data-tab=data]'); await wait(800); await g.shot('data');
+    ok('the data tab charts the table', await g.evaluate(() => { const c = Chart.getChart(document.querySelector('#tab-data canvas')); return c?.config.type === 'line' && c.data.labels.length === 12 && c.data.datasets[0].data[0] === 100 + 184; }));
+    for (const type of ['bar', 'area', 'donut', 'scatter', 'radar', 'pie']) { await g.select('#tab-data .form label:first-child select', type); await wait(250); }
+    ok('every chart type draws', !g.errors.length && await g.evaluate(() => Chart.getChart(document.querySelector('#tab-data canvas')).config.type === 'pie'), g.errors.join());
+    await g.evaluate(() => [...document.querySelectorAll('#tab-data button')].find((x) => x.textContent === 'Start a page with it').click());
+    ok('a chart can be sent to the composer', (await g.$eval('#ask', (e) => e.value)).includes('<DataChart type="pie" data={DATA.studio_test} x="month" y="units" />'), await g.$eval('#ask', (e) => e.value));
+    await g.click('#send'); await g.version(1); await g.click('[data-tab=preview]'); await g.shown('Save a note'); await wait(900);
+    ok('a page made with data charts every row of it', await g.frame2().evaluate(() => DATA.studio_test.length === 24 && Chart.getChart(document.querySelector('canvas')).data.datasets[0].data[0] === 284), await g.text('#cover') + await g.text('#problems').catch(() => ''));
+    ok('and a chart it began by hand is a real one', await g.frame2().evaluate(() => { const c = document.querySelectorAll('canvas'); return c.length === 2 && Chart.getChart(c[1]).data.datasets[0].label === 'Price' && !document.body.innerText.includes('drawn by hand'); }));
+    const total = () => g.frame2().evaluate(() => /Total units\s+([\d,]+)/.exec(document.body.innerText)?.[1]), all = await total();
+    await g.frame2().evaluate(() => [...document.querySelectorAll('[role=group] button')].find((b) => b.textContent === 'North').click()); await wait(100);
+    ok('a filter changes the totals', all === '4,332' && await total() === '1,662', all + ' ' + await total());
+    fs.unlinkSync(file);
+  },
+  async web() {
+    const g = await studio(), asked = [];
+    // the public services, played here: the tests use no network
+    await g.setRequestInterception(true);
+    g.on('request', (r) => {
+      const u = r.url(); if (/^(http:\/\/localhost|blob:|data:)/.test(u)) return r.continue();
+      asked.push(u); const headers = { 'Access-Control-Allow-Origin': '*' };
+      if (u.includes('en.wikipedia.org')) return r.respond({ headers, contentType: 'application/json', body: JSON.stringify({ query: { pages: [{ index: 1, title: 'Tide', fullurl: 'https://en.wikipedia.org/wiki/Tide', extract: 'Tides are the rise and fall of sea levels. '.repeat(5) }] } }) });
+      if (u.includes('commons.wikimedia.org')) return r.respond({ headers, contentType: 'application/json', body: JSON.stringify({ query: { pages: [{ index: 1, title: 'File:Harbour.jpg', imageinfo: [{ thumburl: 'https://thumb.wikimedia.org/harbour.jpg?utm=1', descriptionurl: 'https://commons.wikimedia.org/wiki/File:Harbour.jpg', mime: 'image/jpeg', width: 3000, height: 2000, extmetadata: { LicenseShortName: { value: 'CC0' }, Artist: { value: '<a>Ann</a>' } } }] }] } }) });
+      r.respond({ headers, contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="6"/>' });
+    });
+    await g.submit('A page with a photo of the harbour'); await g.version(1);
+    ok('with Web off nothing is looked up', !asked.length, asked.join());
+    await g.click('#new'); await g.click('#web'); await g.submit('A page with a photo of the harbour'); await g.version(1);
+    ok('with Web on the sources are listed', /1 source and 1 photo from the web/.test(await g.text('#messages')), await g.text('#messages'));
+    ok('and reach the page', await g.shown('Tide (Wikipedia)') && await g.frame2().evaluate(() => document.querySelector('figure img')?.src + ' ' + document.querySelector('figcaption')?.innerText) === 'https://thumb.wikimedia.org/harbour.jpg Ann, CC0, via Wikimedia Commons');
+    ok('with a word about checking them', /Check hours, prices and dates/.test(await g.text('#messages'))); await g.shot('web');
+    ok('nothing went wrong in the studio', !g.errors.length, g.errors.join());
+  },
+  async zoom() {
+    const g = await studio(); await g.submit('Make a page'); await g.version(1); await g.shown('Save a note'); await wait(700);
+    const now = () => g.text('#zoom-now'), size = () => g.frame2().evaluate(() => [innerWidth, innerHeight]);
+    // where the "Notes" heading is in the window
+    const spot = async () => { const r = await (await g.frame2().$('.notes h2')).evaluate((e) => { const b = e.getBoundingClientRect(); return [b.left, b.top]; }); return g.$eval('#sheet iframe', (f, r) => { const b = f.getBoundingClientRect(), k = b.width / f.offsetWidth; return [b.left + r[0] * k, b.top + r[1] * k]; }, r); };
+    const [w, h] = await size();
+    await g.click('#zoom-in'); await wait(100); ok('the + button zooms in and the layout stays', await now() === '125%' && String(await size()) === String([w, h]), await now() + ' ' + await size());
+    await g.click('#zoom-now'); await wait(100); ok('the number fits the page to the window', await now() === '100%');
+    await g.click('#zoom-out'); await g.click('#zoom-out'); await wait(100); const out = await size();
+    ok('the − button zooms out and shows more of the page', await now() === '75%' && out[0] === w && Math.abs(out[1] - h / 0.75) < 3, await now() + ' ' + out);
+    await g.click('#zoom-now'); await wait(100);
+    const before = await spot(); await g.mouse.move(before[0], before[1]); await g.keyboard.down('Control');
+    for (let i = 0; i < 60; i++) await g.mouse.wheel({ deltaY: -1 }); await g.keyboard.up('Control'); await wait(400);
+    const after = await spot(), k = parseInt(await now());
+    ok('a slow pinch over the page zooms in', k > 170 && k < 195, k); ok('and what is under the fingers stays there', Math.hypot(after[0] - before[0], after[1] - before[1]) < 4, before + ' → ' + after); await g.shot('zoom');
+    // slide like a browser: every direction, diagonally too, and on into the page past the edge
+    const pos = async () => [...await g.$eval('#pan', (p) => [p.scrollLeft, p.scrollTop, p.scrollWidth - p.clientWidth, p.scrollHeight - p.clientHeight]), await g.frame2().evaluate(() => scrollY)];
+    const slide = async (x, y, n = 10) => { for (let i = 0; i < n; i++) await g.mouse.wheel({ deltaX: x / n, deltaY: y / n }); await wait(300); return pos(); };
+    await g.frame2().evaluate(() => { document.body.style.paddingBottom = '900px'; }); await g.mouse.move(900, 400); await slide(-5000, -5000);
+    let q = await slide(120, 90); ok('sliding goes diagonally', Math.abs(q[0] - 120) < 2 && Math.abs(q[1] - 90) < 2 && q[4] === 0, q);
+    q = await slide(-50, 0); ok('and back to the left alone', Math.abs(q[0] - 70) < 2 && Math.abs(q[1] - 90) < 2, q);
+    q = await slide(0, q[3] - q[1] + 180); ok('past the lower edge the page scrolls on', Math.abs(q[1] - q[3]) < 2 && Math.abs(q[4] - 180 / (k / 100)) < 3, q);
+    q = await slide(0, -5000); ok('and all the way up again', q[1] === 0 && q[4] === 0, q);
+    q = await slide(5000, 0); ok('to the right edge and no further', Math.abs(q[0] - q[2]) < 2, q);
+    await g.click('#reload'); await wait(1200); ok('the zoom stays when the page is loaded again', parseInt(await now()) === k && await g.shown('Save a note'));
+    await g.mouse.move(900, 400); await slide(-5000, -5000); q = await slide(60, 40); ok('and so does sliding', Math.abs(q[0] - 60) < 2 && Math.abs(q[1] - 40) < 2, q);
+    await g.click('#zoom-now'); await wait(150); await g.frame2().evaluate(() => { document.body.style.paddingBottom = '900px'; }); await g.mouse.move(900, 400); q = await slide(0, 200); ok('fitted, the page scrolls by itself', q[1] === 0 && q[4] > 150, q);
+    await g.evaluate(() => { for (let i = 0; i < 400; i++) window.studio.pinch({ by: 0.95, x: 900, y: 400 }); }); await wait(200); ok('it stops at 25%', await now() === '25%' && await g.$eval('#zoom-out', (b) => b.disabled));
+    await g.evaluate(() => window.studio.pinch({ by: 3, x: 100, y: 400 })); ok('a pinch over the chat does nothing', await now() === '25%');
+    await g.click('[data-width="1440"]'); await wait(200); ok('a chosen width starts fitted', parseInt(await now()) < 70 && (await size())[0] === 1440, await now()); await g.shot('zoom-desktop');
+    await g.click('#pick'); await g.click('#zoom-in'); await g.click('#zoom-in'); await wait(300); const p = await spot(); await g.mouse.move(p[0] + 8, p[1] + 5); await wait(100); await g.mouse.click(p[0] + 8, p[1] + 5); await wait(200);
+    ok('pointing works while zoomed', (await g.text('#chips')).startsWith('Notes'), await g.text('#chips'));
+    ok('nothing went wrong in the studio', !g.errors.length, g.errors.join());
+  },
+  async rest() {
+    const g = await studio(); await g.submit('Make a page slowly'); await g.shown('Coffee rose'); await g.click('#send'); await wait(500);
+    ok('stopping keeps the finished sections', /Stopped/.test(await g.text('#messages')), await g.text('#messages'));
+    await g.click('#new'); await g.submit('Make a page'); await g.version(1);
+    await g.click('[data-mode=ask]'); await g.submit('What would help?'); await g.waitForFunction(() => document.querySelectorAll('#messages li').length === 2 && !document.querySelector('#send.stop'));
+    ok('a question is answered and the page stays', await g.text('#version') === 'Version 1 of 1'); await g.shot('ask');
+    await g.click('[data-mode=build]'); await g.submit('Use a blue colour on every section'); await g.version(2);
+    await wait(900); ok('a change of the look touches the CSS only', await g.frame2().evaluate(() => getComputedStyle(document.querySelector('button')).backgroundColor) === 'rgb(29, 78, 216)');
+    await g.click('#colours'); await g.shot('colours');
+    for (const c of ['#7c3aed', '#be123c']) await g.$eval('#colour-list label:nth-child(3) input', (e, c) => { e.value = c; e.dispatchEvent(new Event('input')); e.dispatchEvent(new Event('change')); }, c); await wait(150);
+    ok('a colour changes at once, as one version', await g.frame2().evaluate(() => getComputedStyle(document.querySelector('button')).backgroundColor) === 'rgb(190, 18, 60)' && await g.text('#version') === 'Version 3 of 3', await g.text('#version'));
+    await g.keyboard.press('Escape'); await g.click('#reload'); await wait(900); ok('and is still there after a reload', await g.frame2().evaluate(() => getComputedStyle(document.querySelector('button')).backgroundColor) === 'rgb(190, 18, 60)');
+    await g.submit('Add a section with next steps after the chart'); await g.version(4);
+    ok('a new section is placed before the end', await g.shown('Next steps') && /Added NextSteps/.test(await g.text('#messages')), await g.text('#messages'));
+    await g.submit('break it: a new headline'); await g.version(5);
+    ok('when a small change fails the page is written again', await g.shown('Written again') && /whole page was written again/.test(await g.text('#messages')));
+    for (const w of ['1440', '390']) { await g.click(`[data-width="${w}"]`); await wait(300); ok(`the preview is ${w} px wide`, await g.frame2().evaluate(() => innerWidth) === +w); } await g.shot('phone');
+    // the standalone file, opened with no network at all
+    await g.evaluate(() => { const make = URL.createObjectURL; URL.createObjectURL = (x) => { window.saved = x; return make.call(URL, x); }; });
+    await g.click('#export'); await g.shot('export'); await g.click('#export-list button'); await g.waitForFunction(() => window.saved);
+    const file = path.join(os.tmpdir(), 'studio-standalone.html'), text = await g.evaluate(() => window.saved.text()); fs.writeFileSync(file, text);
+    const o = await b.newPage(), asked = []; await o.setRequestInterception(true); o.on('request', (r) => { if (r.url().startsWith('file:')) r.continue(); else { asked.push(r.url()); r.abort(); } });
+    await o.goto('file://' + file); await wait(400);
+    ok('the standalone page works offline', !asked.length && (await o.evaluate(() => document.body.innerText)).includes('Cups sold') && await o.evaluate(() => !!Chart.getChart(document.querySelector('canvas'))), asked.join());
+    ok('and is small', text.length < 450000, text.length); fs.unlinkSync(file);
+    await g.click('#project'); await wait(100); await g.shot('projects'); ok('all pages are listed', (await g.$$('#projects .item')).length === 2);
+    await g.keyboard.press('Escape'); await g.click('#settings-open'); await wait(150); await g.shot('settings'); ok('settings open', await g.$eval('#settings', (d) => d.open));
+    ok('nothing went wrong in the studio', !g.errors.length, g.errors.join());
+  },
+};
+await Promise.all(Object.entries(parts).map(([n, f]) => f().catch((e) => ok(n + ' ran to the end', false, e.stack))));
+await b.close(); mock.kill();
+console.log(failed ? `\n${failed} failed` : '\nall passed'); process.exit(failed ? 1 : 0);

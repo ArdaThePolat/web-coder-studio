@@ -1,0 +1,8 @@
+{
+  "name": "web-coder-studio",
+  "private": true,
+  "type": "module",
+  "description": "Development only: the app itself has no build step and no packages.",
+  "scripts": { "test": "node tests/page-test.mjs & node tests/ui-test.mjs; b=$?; wait $! && exit $b", "mock": "node tests/mock-server.mjs" },
+  "devDependencies": { "puppeteer-core": "^24.0.0" }
+}

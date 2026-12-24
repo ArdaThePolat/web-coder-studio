@@ -1,0 +1,16 @@
+# llama-server flags, one group per line. Used by the app and by scripts/serve.sh.
+# Measured in docs/benchmarks.md.
+
+# a page is up to 20,000 tokens, and a rewrite has it twice: once to read, once to write
+-c 49152
+-np 1
+# one conversation at a time: no second cache of old prompts, which could take another 8 GB
+--cache-ram 0
+# drafts from text already seen: a page written again with a small change comes 2.6 times as fast
+--spec-type ngram-mod
+--spec-ngram-mod-n-match 16
+--spec-ngram-mod-n-min 8
+--spec-ngram-mod-n-max 48
+# after 15 quiet minutes the model leaves memory; the next request loads it again
+--sleep-idle-seconds 900
+--no-ui

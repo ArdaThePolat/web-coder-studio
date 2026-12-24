@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Web Coder Studio</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script defer src="vendor/react.production.min.js"></script>
+<script defer src="vendor/react-dom.production.min.js"></script>
+<script defer src="vendor/chart.umd.min.js"></script>
+<script defer src="vendor/babel.min.js"></script>
+<script defer src="js/charts.js"></script>
+<script type="module" src="js/app.js"></script>
+</head>
+<body>
+<aside id="chat">
+  <header>
+    <button id="project" class="title" aria-haspopup="true" aria-expanded="false"><span id="project-name">New page</span><svg width="10" height="6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button>
+    <button id="new" title="New page (⌘N)">New</button>
+    <button id="settings-open" aria-label="Settings" title="Settings (⌘,)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M1.5 4.5h7M12.5 4.5h2M1.5 11.5h2M7.5 11.5h7"/><circle cx="10.5" cy="4.5" r="2"/><circle cx="5.5" cy="11.5" r="2"/></svg></button>
+  </header>
+  <div id="projects" class="pop" hidden></div>
+  <div id="messages" aria-live="polite"></div>
+  <div id="engine" hidden></div>
+  <form id="composer">
+    <div id="chips"></div>
+    <textarea id="ask" rows="3" aria-label="Your request"></textarea>
+    <div class="row">
+      <button type="button" id="attach" title="Attach a CSV or JSON file (or drop it anywhere)">Attach data</button>
+      <button type="button" id="web" aria-pressed="false" title="Let it look up facts and photos on the web">Web</button>
+      <input type="file" id="file" accept=".csv,.tsv,.json,.txt" multiple hidden>
+      <div class="seg" role="radiogroup" aria-label="What to do with the request">
+        <button type="button" role="radio" data-mode="build" aria-checked="true" title="Make or change the page">Build</button>
+        <button type="button" role="radio" data-mode="ask" aria-checked="false" title="Get an answer in words; the page stays as it is">Ask</button>
+      </div>
+      <button id="send" class="go">Build</button>
+    </div>
+  </form>
+</aside>
+<div id="split" role="separator" aria-orientation="vertical" aria-label="Resize the chat" tabindex="0"></div>
+<main>
+  <header>
+    <div class="seg tabs" role="tablist">
+      <button role="tab" data-tab="preview" aria-selected="true">Preview</button>
+      <button role="tab" data-tab="code" aria-selected="false">Code</button>
+      <button role="tab" data-tab="data" aria-selected="false">Data</button>
+    </div>
+    <div id="preview-tools">
+      <div class="seg" role="radiogroup" aria-label="Page width">
+        <button role="radio" data-width="0" aria-checked="true" title="Use the pane's width">Fit</button>
+        <button role="radio" data-width="1440" aria-checked="false" title="1440 px wide">Desktop</button>
+        <button role="radio" data-width="768" aria-checked="false" title="768 px wide">Tablet</button>
+        <button role="radio" data-width="390" aria-checked="false" title="390 px wide">Phone</button>
+      </div>
+      <button id="pick" aria-pressed="false" title="Click a part of the page to change only that part (⇧⌘P)">Point</button>
+      <button id="colours" aria-haspopup="true" aria-expanded="false" title="Change the page's colours by hand">Colours</button>
+      <button id="reload" title="Reload the page (⌘R)">Reload</button>
+      <button id="present" title="Full screen (⇧⌘F)">Present</button>
+    </div>
+    <span class="space"></span>
+    <div id="versions" hidden>
+      <button id="older" aria-label="Older version">‹</button><button id="version" aria-haspopup="true" aria-expanded="false"></button><button id="newer" aria-label="Newer version">›</button>
+    </div>
+    <button id="export" aria-haspopup="true" aria-expanded="false" disabled>Export</button>
+    <div id="colour-list" class="pop" hidden></div>
+    <div id="version-list" class="pop right" hidden></div>
+    <div id="export-list" class="pop right" hidden></div>
+  </header>
+  <section id="tab-preview" role="tabpanel" aria-label="Preview">
+    <div id="stage">
+      <div id="pan"><div id="sheet"></div></div>
+      <div id="cover"></div>
+      <div id="zoom" role="group" aria-label="Zoom"><button id="zoom-out" aria-label="Zoom out" title="Zoom out (⌘−)">−</button><button id="zoom-now" class="num"></button><button id="zoom-in" aria-label="Zoom in" title="Zoom in (⌘+)">+</button></div>
+    </div>
+    <div id="problems" hidden></div>
+  </section>
+  <section id="tab-code" role="tabpanel" aria-label="Code" hidden>
+    <div id="code-box"><pre id="code-lines" aria-hidden="true"></pre><div id="code-wrap"><pre id="code-paint" aria-hidden="true"></pre><textarea id="code-text" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Page source" wrap="off"></textarea></div></div>
+    <footer><span id="code-note"></span><button id="code-revert" hidden>Discard</button><button id="code-run" class="go" hidden>Run changes</button></footer>
+  </section>
+  <section id="tab-data" role="tabpanel" aria-label="Data" hidden></section>
+</main>
+<dialog id="settings"></dialog>
+<div id="toast" role="status"></div>
+</body>
+</html>

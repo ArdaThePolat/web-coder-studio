@@ -1,0 +1,699 @@
+// The studio: a conversation on the left, the page and its versions on the right.
+import { $, h, fill, toast, ago, clock } from './dom.js';
+import { engine, complete, turn, health } from './model.js';
+import * as store from './store.js';
+import { ask as tell, native, setting } from './store.js';
+import { extractHtml, titleOf, components, component, draft, compile, findScript, palette, recolour, repair, culprit, dropOwnParts } from './page.js';
+import * as P from './prompt.js';
+import { parseTable, describe } from './data.js';
+import * as web from './web.js';
+import * as viewer from './viewer.js';
+import * as code from './code.js';
+import { STARTERS, sampleData } from './starters.js';
+
+const S = { project: null, projects: [], job: null, mode: 'build', target: null, tab: 'preview', problems: [], broken: null };
+const uid = () => Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+const blank = () => ({ id: uid(), title: '', created: Date.now(), updated: Date.now(), messages: [], versions: [], current: -1, data: {} });
+const page = () => S.project.versions[S.project.current]?.html || '';
+const opt = { get temperature() { return setting.get('temperature', 0.7); }, get thinking() { return setting.get('thinking', true); }, get style() { return setting.get('style', ''); } };
+
+// ---------------------------------------------------------------- projects
+
+let saving;
+function save(now) {
+  const p = S.project;
+  if (!p.messages.length && !p.versions.length && !Object.keys(p.data).length) return;
+  p.updated = Date.now();
+  if (!S.projects.includes(p)) S.projects.unshift(p);
+  setting.set('last', p.id);
+  clearTimeout(saving);
+  const write = () => store.put(p).catch((e) => toast('This page could not be saved: ' + (e.message || e), true));
+  if (now) write(); else saving = setTimeout(write, 400);
+}
+function openProject(p) {
+  if (S.job) return toast('Stop the page being written first.');
+  S.project = p; S.target = null; S.problems = []; S.broken = null;
+  viewer.clear(); setting.set('last', p.id);
+  setMode('build'); drawAll(); showPage(false);
+  $('ask').focus();
+}
+function drawProjects() {
+  const list = S.projects.toSorted((a, b) => b.updated - a.updated);
+  fill($('projects'), list.length ? list.map((p) => h('div', { class: 'item' + (p === S.project ? ' on' : '') },
+    h('button', { onclick: () => { closePops(); openProject(p); } }, h('b', null, p.title || 'Untitled page'), h('small', null, `${ago(p.updated)}, ${p.versions.length} version${p.versions.length === 1 ? '' : 's'}`)),
+    h('button', { title: native ? 'Move to the Trash' : 'Delete', 'aria-label': 'Delete ' + (p.title || 'Untitled page'), onclick: (e) => removeProject(p, e.currentTarget) }, '×'))) : h('p', { class: 'soft', style: 'margin:8px 10px' }, 'Pages you make are kept here.'));
+}
+async function removeProject(p, button) {
+  if (p === S.project && S.job) return toast('Stop the page being written first.');
+  if (button.textContent === '×') { button.textContent = 'Delete?'; setTimeout(() => { button.textContent = '×'; }, 2500); return; }
+  clearTimeout(saving);
+  try { await store.remove(p); } catch (e) { return toast(String(e.message || e), true); }
+  S.projects = S.projects.filter((x) => x !== p);
+  if (p === S.project) openProject(blank());
+  drawProjects();
+}
+
+// ---------------------------------------------------------------- the page
+
+function showPage(keep = true) {
+  const html = page();
+  S.problems = []; S.broken = null;
+  drawProblems(); drawVersions();
+  code.set(html);
+  $('export').disabled = !html;
+  if (!html) { viewer.clear(); if (!S.job) cover('empty'); return; }
+  const out = viewer.show(html, S.project, { keep });
+  if (out.error) { viewer.clear(); S.broken = out.error; cover('broken'); } else cover('');
+}
+function cover(kind) {
+  const c = $('cover'); c.className = '';
+  if (kind === 'empty') fill(c, h('div', null, h('p', null, 'The page appears here.')));
+  else if (kind === 'writing') fill(c, h('div', null, h('div', { class: 'shimmer', 'aria-hidden': 'true' }, h('i'), h('i'), h('i'), h('i')), h('p', { id: 'cover-text' }, 'Planning the page'), h('p', { id: 'cover-time' })));
+  else if (kind === 'draft') { c.className = 'over'; fill(c, h('span', { id: 'cover-text' }, 'Draft')); }
+  else if (kind === 'broken') {
+    const { line, message } = S.broken, lines = page().split('\n'), from = Math.max(0, line - 4);
+    fill(c, h('div', null, h('p', { class: 'oops' }, `The code has a mistake on line ${line}: ${message}`),
+      h('pre', null, lines.slice(from, line + 2).map((l, i) => h(from + i + 1 === line ? 'mark' : 'span', null, `${String(from + i + 1).padStart(5)}  ${l}\n`))),
+      h('div', { class: 'made', style: 'justify-content:center' }, h('button', { onclick: fix }, 'Ask the model to fix it'), h('button', { onclick: () => { setTab('code'); code.goto(line); } }, 'Fix it in the code'))));
+  } else fill(c);
+}
+function addVersion(html, label) {
+  const p = S.project;
+  p.versions.push({ id: uid(), html, label, at: Date.now() });
+  // pages are ~60 KB each: keep the last 60 versions
+  if (p.versions.length > 60) p.versions.splice(0, p.versions.length - 60);
+  p.current = p.versions.length - 1;
+  if (!p.named) p.title = titleOf(html) || p.title;
+}
+function goVersion(i) {
+  if (S.job || i < 0 || i >= S.project.versions.length) return;
+  S.project.current = i; S.target = null; save(); drawChips(); showPage(); drawMessages(false);
+}
+function drawVersions() {
+  const { versions, current } = S.project;
+  $('versions').hidden = !versions.length;
+  $('version').textContent = `Version ${current + 1} of ${versions.length}`;
+  $('older').disabled = current <= 0; $('newer').disabled = current >= versions.length - 1;
+  fill($('version-list'), versions.map((v, i) => h('button', { class: 'item' + (i === current ? ' on' : ''), onclick: () => { closePops(); goVersion(i); } }, h('b', null, `${i + 1}. ${v.label}`), h('small', null, ago(v.at)))).reverse());
+}
+function drawProblems() {
+  const box = $('problems'), list = S.problems;
+  box.hidden = !list.length;
+  if (!list.length) return;
+  const bad = list.some((p) => p.bad);
+  fill(box, h('ul', null, list.slice(-6).map((p) => h('li', { class: p.bad ? 'bad' : 'soft' }, p.text, p.times > 1 ? ` (${p.times} times)` : ''))),
+    bad && h('button', { onclick: fix, disabled: !!S.job }, 'Fix it'), h('button', { 'aria-label': 'Hide problems', onclick: () => { S.problems = []; drawProblems(); } }, 'Hide'));
+}
+function problem(text, bad, at) {
+  const same = S.problems.find((p) => p.text === text);
+  if (same) same.times++; else S.problems.push({ text, bad, at, times: 1 });
+  drawProblems();
+}
+viewer.listen((m) => {
+  if (m.studio === 'error') problem(m.at ? `${m.message} (in ${m.at})` : m.message, true, m.at);
+  else if (m.studio === 'missing' && m.what === 'img') problem(`An image did not load: ${m.url}`, false);
+  else if (m.studio === 'missing' && m.what === 'script') problem(`A script did not load: ${m.url}`, true);
+  else if (m.studio === 'size' && m.over > 8) problem(`The page is ${m.over} px wider than this screen, so it scrolls sideways.`, false);
+  else if (m.studio === 'link') { toast('Opening ' + new URL(m.url).host); native ? tell('link', { text: m.url }) : window.open(m.url, '_blank', 'noopener'); }
+  else if (m.studio === 'print') doExport('pdf');
+  else if (m.studio === 'unpick') picking(false);
+  else if (m.studio === 'picked') {
+    picking(false);
+    if (!m.component || !component(page(), m.component)) return toast('That part does not belong to one section. Describe the change instead.');
+    S.target = { name: m.component, tag: m.tag, classes: m.classes, text: m.text };
+    setMode('build'); drawChips(); $('ask').focus();
+  }
+});
+function picking(on) { $('pick').setAttribute('aria-pressed', on); viewer.pick(on); }
+
+/** Ask for a repair, of one section when the error says which one. */
+function fix() {
+  let html = page(), what, name;
+  const slip = S.broken && repair(html, window.Babel);
+  if (slip) { addVersion(slip.html, 'Put a slip right'); save(); drawAll(); showPage(); if (slip.clean) return; html = page(); }
+  if (S.broken) {
+    what = `Fix this syntax error: ${S.broken.message}. The line is: ${html.split('\n')[S.broken.line - 1]?.trim()}`;
+    const at = html.split('\n').slice(0, S.broken.line).join('\n').length;
+    name = components(html).find((n) => { const c = component(html, n); return c && at >= c.from && at <= c.to + 2; });
+  } else {
+    const p = S.problems.filter((x) => x.bad);
+    what = 'Fix this error: ' + p.map((x) => x.text).slice(0, 3).join('; ');
+    name = p.find((x) => x.at && component(html, x.at))?.at || p.map((x) => culprit(html, x.text)).find(Boolean);
+  }
+  S.target = name ? { name, tag: '', classes: [], text: '' } : null;
+  setMode('build'); submit(what);
+}
+
+/** The page's own palette, to change by hand: seen at once, kept as one version per sitting. */
+function drawColours() {
+  const list = palette(page()), box = $('colour-list');
+  if (!list.length) return fill(box, h('p', { class: 'soft', style: 'margin:8px 10px' }, page() ? 'This page does not name its colours. Describe the change instead.' : 'There is no page yet.'));
+  const set = {};
+  fill(box, list.map(({ name, hex }) => h('label', { class: 'colour' }, h('input', { type: 'color', value: hex, disabled: !!S.job, oninput: (e) => { set[name] = e.target.value; e.target.nextSibling.nextSibling.textContent = e.target.value; viewer.vars({ [name]: e.target.value }); }, onchange: () => keepColours(set) }), h('span', null, name.slice(2).replace(/-/g, ' ')), h('small', { class: 'num' }, hex))));
+}
+let sitting = '';
+function keepColours(set) {
+  if (S.job) return;
+  const p = S.project, next = recolour(page(), set), v = p.versions[p.current];
+  if (next === v.html) return;
+  if (v.id === sitting) { v.html = next; v.at = Date.now(); } else { addVersion(next, 'New colours'); sitting = p.versions.at(-1).id; }
+  code.set(next); drawVersions(); drawMessages(false); save();       // the preview shows them already
+}
+
+// ---------------------------------------------------------------- asking the model
+
+async function submit(text) {
+  text = text.trim();
+  if (!text || S.job) return;
+  if (engine.phase !== 'ready') return toast(engine.phase === 'starting' ? 'The model is still loading.' : 'The model is not running yet.');
+  const p = S.project, target = S.target;
+  if (code.dirty()) runCode();
+  if (S.broken && S.mode === 'build' && !target && code.dirty()) return;
+  const me = { role: 'me', text, about: target?.name, mode: S.mode, web: setting.get('web', false) };
+  if (!me.web && web.links(text).length) toast('Turn on Web to let it read that link.');
+  const it = { role: 'it', mode: S.mode, steps: [], live: true };
+  p.messages.push(me, it);
+  if (!p.title) p.title = text.slice(0, 60);
+  const job = S.job = { stop: new AbortController(), it, drafts: 0, shownAt: 0 };
+  S.target = null; $('ask').value = ''; grow();
+  drawAll(); save(true); busy(true);
+  try {
+    if (me.mode === 'ask') await answer(job, me);
+    else if (!page()) await write(job, me);
+    else await change(job, me, target);
+  } catch (e) { if (e instanceof Stopped) it.note = me.mode === 'ask' ? 'Stopped.' : 'Stopped. The page is as it was.'; else { it.error = e.message; console.error(e); } }
+  it.live = false; it.looking = ''; S.job = null;
+  busy(false); save(true); drawAll();
+  if (me.mode === 'build') showPage(it.kind !== 'new');
+}
+/** One continuation, with its time and tokens added to the reply being made. */
+async function call(job, prompt, { on, before = '', ...more } = {}) {
+  const it = job.it, tokens = it.tokens || 0, seconds = it.seconds || 0;
+  const add = (o) => { it.tokens = tokens + o.tokens; it.seconds = seconds + o.seconds; if (o.speed) it.speed = o.speed; it.reading = o.raw ? undefined : o.reading; };
+  const out = await complete({ prompt, temperature: opt.temperature, signal: job.stop.signal, ...more, on: (o) => { add(o); on?.(before + o.raw); live(); } });
+  add(out); it.reading = undefined; out.text = before + out.raw;
+  if (out.error) throw new Error(out.error);
+  if (out.finish === 'stopped') throw new Stopped();
+  return out;
+}
+class Stopped extends Error {}
+/** Whether the text has begun to repeat itself: its last lines for the fifth time. */
+const circles = (raw) => raw.length > 4000 && raw.length % 50 < 8 && raw.split(raw.slice(-260)).length > 5;
+
+/**
+ * The way to a small, exact answer: a plan of limited length that starts with `lead`, then each of
+ * `parts` in turn, a code block whose first words are given: { open, first, limit }, or a function of
+ * the texts so far that returns one. Resolves to the texts, or null when one did not end.
+ */
+async function steps(job, [system, user], lead, parts, temperature = 0.2) {
+  const it = job.it, longer = opt.thinking && setting.get('thinkEdits', false);
+  let prompt = `${turn(system, user)}<think>\n${lead}`;
+  const plan = await call(job, prompt, { stop: longer ? ['</think>'] : ['</think>', '\n\n'], limit: longer ? 1200 : 130, temperature, on: (t) => { it.think = lead + t; } });
+  prompt += plan.text.trim() + '\n</think>\n\n';
+  const got = [];
+  for (const part of parts) {
+    const { open, first = '', limit } = typeof part === 'function' ? part(got) : part;
+    prompt += open + first;
+    const out = await call(job, prompt, { before: first, stop: ['\n```'], limit, temperature });
+    if (out.finish === 'length') return null;
+    prompt += out.raw; got.push(out.text);
+  }
+  return got;
+}
+const CSS_PART = { open: '\n```\n\nCSS rules for it:\n```css\n', limit: 1600 };
+
+const NOTHING = { text: '', lead: '', decided: '', photos: [] };
+/** With the Web switch on: ask the model what it needs, fetch it, and keep a record in the chat. */
+async function research(job, me) {
+  const it = job.it, links = web.links(me.text);
+  if (!me.web) return NOTHING;
+  it.looking = 'Deciding what to look up'; live();
+  const ask = web.plan(me.text, !page() && me.mode === 'build');
+  const start = `${turn(ask.system, ask.user)}<think>\nWhat must be looked up for this? `;
+  const thought = await call(job, start, { stop: ['</think>'], limit: 100, temperature: 0.3 });
+  const out = await call(job, start + thought.text.trim() + '\n</think>\n\n', { limit: 120, temperature: 0, grammar: ask.grammar });
+  const plan = web.parsePlan(out.text);
+  if (me.mode === 'ask') plan.photos = [];
+  it.looking = 'Looking up ' + ([...links.map((u) => new URL(u).host), ...plan.facts, ...plan.photos.map((p) => 'photos of ' + p)].join(', ') || 'nothing'); live();
+  const began = performance.now(), found = await web.lookUp({ ...plan, links, name: web.subject(me.text) || web.subject(S.project.messages[0]?.text || '') });
+  it.seconds += (performance.now() - began) / 1000; it.looking = '';
+  it.web = { sources: found.sources.map(({ title, url }) => ({ title, url })), photos: found.photos.map(({ title, page }) => ({ title, url: page })), failed: found.failed };
+  live();
+  const kept = S.project.photos || [], from = kept.length;
+  if (found.photos.length) S.project.photos = [...kept, ...found.photos];
+  if (me.mode === 'build' && found.sources.length) it.note = 'Check hours, prices and dates before you share this: the model sometimes adds details its sources do not have.';
+  return { text: web.webPrompt(found, from), lead: web.lead(found, from), decided: web.decided(found, from), from, photos: found.photos.map((p, i) => ({ ...p, n: from + i + 1 })) };
+}
+
+/** A whole new page, shown section by section as it is written. */
+async function write(job, me) {
+  const it = job.it; it.kind = 'new';
+  cover('writing');
+  const extra = await research(job, me);
+  const charts = setting.get('charts', true), data = S.project.data;
+  let prompt = `${turn(...P.brief({ text: [me.text, extra.text].filter(Boolean).join('\n\n'), data, style: opt.style, charts, compact: setting.get('compact', false) }))}<think>\n`;
+  if (opt.thinking) {
+    const lead = extra.lead + P.lead({ data });
+    // most plans end by themselves before 3,000 tokens; one that does not is going round in circles
+    const plan = await call(job, prompt + lead, { before: lead, stop: ['</think>'], limit: 3500, on: (t) => { it.think = t; } });
+    prompt += plan.text.trim();
+    prompt += extra.decided;
+    if (Object.keys(data).length) prompt += P.decided({ data });
+  }
+  // the page is begun for it, or it may go on planning inside the page
+  let before = '<!doctype html>\n<html lang="en">\n', last = '';
+  prompt += '\n</think>\n\n';
+  try {
+    if (Object.keys(data).length || extra.photos.length) {
+      const top = await call(job, prompt + before, { before, stop: [P.SCRIPT], limit: 18000, done: circles, on: (t) => { last = t; progress(job, t); } });
+      before = P.closeTop(top.text) + P.scriptStart(data, extra.photos);
+    }
+    // a page that computes has more to get wrong than to vary; and without the word svg it uses the charts it is given
+    const computed = Object.keys(data).length > 0, how = computed ? { temperature: Math.min(opt.temperature, 0.6), ban: ['svg', ' svg'] } : {};
+    let out, from = before.length;
+    for (let n = 0; n < 12; n++) {
+      const hand = (t) => computed && P.handChart(t, from);
+      out = await call(job, prompt + before, { before, ...how, on: (t) => { last = t; progress(job, t); }, limit: 32000, done: (raw) => /<\/html>/i.test(raw) || circles(raw) || hand(before + raw) });
+      const chart = hand(out.text);
+      if (!chart) break;
+      before = out.text.slice(0, chart.at) + chart.body; from = before.length;
+    }
+    finish(job, withPhotos(out.text, extra), me.text, out.finish);
+  } catch (e) {
+    if (!(e instanceof Stopped)) it.error = e.message;
+    finish(job, last, me.text, 'stopped');
+  }
+}
+/** The page, with a section of the photos that were looked up when it placed none. */
+function withPhotos(text, { photos, from }) {
+  const { html, complete: whole } = extractHtml(text);
+  if (!whole || !photos.length || /<Photo\b/.test(html) || photos.some((p) => html.includes(p.url)) || /photo-\d+\.jpg/.test(html)) return text;
+  const own = web.photoSection(from, photos.length);
+  return P.applyAdd(html, own.jsx, own.css, 'Add photographs')?.html || text;
+}
+function progress(job, text) {
+  const { html } = extractHtml(text);
+  if (!html) return;
+  const it = job.it, names = components(html);
+  it.steps = ['Styles', ...names].filter((_, i) => i === 0 || findScript(html));
+  if (S.tab === 'code' && !code.dirty() && performance.now() - job.shownAt > 400) { code.set(html, true); job.shownAt = performance.now(); }
+  // a new draft each time another section is complete, but not more often than every 3 seconds
+  if (names.length <= (job.names || 0) || performance.now() - (job.draftAt || -9e9) < 3000) return;
+  const d = draft(html);
+  if (!d || d.done || d.sections.length <= job.drafts) return;
+  job.names = names.length; job.draftAt = performance.now();
+  if (!viewer.show(web.placePhotos(d.html, S.project.photos), S.project, { quiet: true }).error) { if (!job.drafts) cover('draft'); job.drafts = d.sections.length; }
+}
+/** Keep what was written: the page, or the sections that were ready when it ended early. */
+function finish(job, text, label, how) {
+  const it = job.it, { html, complete: whole } = extractHtml(text);
+  if (whole) { made(it, html, label); it.steps = components(html).filter((n) => n !== 'App'); return; }
+  const d = html && draft(html);
+  if (d && !d.done && compile(findScript(d.html).code, window.Babel).js) {
+    made(it, d.html, label + ' (unfinished)'); it.steps = d.sections;
+    it.note = how === 'stopped' ? 'Stopped. The finished sections were kept.' : 'The model ended before the page did. The finished sections were kept.';
+  } else if (how === 'stopped') it.note = it.error ? '' : 'Stopped.';
+  else it.error = html ? 'The page ended before any section was finished. Try again, or ask for a smaller page.' : 'The model answered without a page. Try again, or say what kind of page it should be.';
+}
+function made(it, html, label) {
+  html = web.placePhotos(dropOwnParts(html, [...P.partsOf(S.project.data).names, ...(S.project.photos?.length ? ['Photo'] : [])]), S.project.photos);
+  // a slip of one character is put right here: the model would copy it
+  const fixed = compile(findScript(html)?.code || '', window.Babel).error && repair(html, window.Babel);
+  if (fixed) { html = fixed.html; it.note = [it.note, 'A small slip in the code was put right.'].filter(Boolean).join(' '); }
+  addVersion(html, label); it.version = S.project.versions.at(-1).id;
+}
+
+/** A change, made as small as it can be: one section, a new section, or the CSS. The whole page is written again only when that fails. */
+async function change(job, me, target) {
+  const it = job.it, html = page(), data = S.project.data;
+  const extra = await research(job, me), wish = [extra.text, me.text].filter(Boolean).join('\n\n');
+  let where = target?.name;
+  if (!where) {
+    it.steps = ['Finding the section']; live();
+    const r = P.route(html, me.text);
+    where = r.names.find((n) => new RegExp(`\\b${n}\\b`).test(me.text)) || (P.isNew(me.text) && 'NEW') || (P.isLook(me.text) && 'STYLE');
+    if (!where && !r.names.length) where = 'STYLE';
+    if (!where) {
+      const start = `${turn(r.system, r.user)}<think>\nWhich section shows the thing the request talks about? `;
+      const thought = await call(job, start, { stop: ['</think>', '\n\n'], limit: 90, temperature: 0.3 });
+      where = (await call(job, `${start}${thought.text.trim()}\n</think>\n\nPart: `, { limit: 24, temperature: 0, grammar: r.grammar })).text.trim();
+    }
+  }
+  let next = null, got = null;
+  const all = where === 'NEW' && !P.canAdd(html, me.text);
+  if (all) { /* the page has no single place for it */ } else if (where === 'NEW') {
+    it.kind = 'add'; it.steps = ['Writing a new section']; live();
+    got = await steps(job, P.add({ html, change: wish, data }), 'The new section, in short: its heading, what it shows and how it is laid out. ', [{ open: '```jsx\n', first: 'function', limit: 3500 }, CSS_PART]);
+    const put = got && P.applyAdd(html, got[0], got[1], me.text);
+    if (put) { next = put.html; it.steps = [put.name]; }
+  } else if (where === 'STYLE') {
+    it.kind = 'look'; it.steps = ['Changing the styles']; live();
+    got = await steps(job, P.look({ html, change: wish }), 'Which variables or rules make this change, and what are their new values? ', [{ open: '```css\n', limit: 3000 }]);
+    if (got) next = P.addCss(html, got[0], me.text.replace(/\*\//g, '').slice(0, 80));
+  } else {
+    it.kind = 'part'; it.steps = [where]; live();
+    const old = component(html, where).code, first = old.slice(0, old.indexOf('\n') + 1);
+    const same = (jsx) => jsx.replace(/\s/g, '') === old.replace(/\s/g, '');
+    // the markup first; when it stays the same, the change has to be in the CSS. A small model likes to
+    // copy everything unchanged: then once more, a little bolder
+    for (const temperature of [0.2, 0.7]) {
+      got = await steps(job, P.part({ html, name: where, change: wish, picked: target?.tag ? target : null, data }), `Only ${where} changes, and only what the request says. In the current code this is about the element \`<`, [
+        { open: '```jsx\n', first, limit: Math.max(1500, old.length) },
+        ([jsx]) => ({ open: `\n\`\`\`\n\n${same(jsx) ? 'The JSX stays the same. The change is made by these CSS rules, with their new values' : 'CSS rules that are new or have new values'} (rules that stay the same are left out):\n\`\`\`css\n`, limit: 1200 }),
+      ], temperature);
+      if (got) next = P.applyPart(html, where, got[0], same(got[0]) ? got[1] : P.onlyNew(html, got[1], me.text));
+      if (next && next !== html) break;
+    }
+  }
+  if (next && next !== html && (!compile(findScript(next)?.code || '', window.Babel).error || repair(next, window.Babel)?.clean || (S.broken && where !== 'STYLE'))) return made(it, next, me.text);
+
+  if (!all) console.info('Small change not used:', where, got ? (next === html ? 'nothing changed' : next ? compile(findScript(next)?.code || '', window.Babel).error : 'could not be put back') : 'too long', got);
+  it.note = all ? 'A new part changes several places of this page, so the whole page was written again.' : 'A small change did not work out, so the whole page was written again.';
+  it.kind = 'whole'; it.steps = ['Whole page']; live();
+  const [system, user] = P.rewrite({ html, change: wish, data, style: opt.style }), lead = 'What exactly has to change in this page, and where?';
+  const thought = await call(job, `${turn(system, user)}<think>\n${lead} `, { stop: ['</think>'], limit: 300, temperature: 0.3 });
+  const before = '<!doctype html>\n<html lang="en">\n';
+  const out = await call(job, `${turn(system, user)}<think>\n${lead} ${thought.text.trim()}\n</think>\n\n${before}`, { before, temperature: 0.3, limit: Math.round(html.length / 2), done: (raw) => /<\/html>/i.test(raw) || circles(raw), on: (t) => { const n = components(t); if (n.length) it.steps = n; } });
+  const again = extractHtml(out.text);
+  if (again.complete && again.html !== html) return made(it, again.html, me.text);
+  it.note = ''; it.error = 'The model could not make this change. The page is as it was. Point at the part to change, or say it another way.';
+}
+async function answer(job, me) {
+  const it = job.it, extra = await research(job, me);
+  const past = S.project.messages.slice(0, -2).filter((m) => m.mode === 'ask' && m.text).slice(-6).map((m) => m.text);
+  if (past.length % 2) past.shift();
+  await call(job, turn(P.askSystem(page(), S.project.data), ...past, [extra.text, me.text].filter(Boolean).join('\n\n')) + '<think>\n\n</think>\n\n', { limit: 1200, on: (t) => { it.text = t; } });
+}
+function busy(on) {
+  const b = $('send'); b.classList.toggle('stop', on); b.classList.toggle('go', !on);
+  drawSend(); if (native) tell('busy', { on });
+  $('older').disabled = on; $('newer').disabled = on;
+}
+
+// ---------------------------------------------------------------- the conversation
+
+const fmt = (n) => Math.round(n).toLocaleString('en-US');
+function reply(m) {
+  const el = h('div', { class: 'it' });
+  if (m.mode === 'ask') {
+    fill(el, m.text ? prose(m.text) : m.live && h('p', { class: 'soft' }, 'Thinking…'));
+  } else {
+    const v = m.version && S.project.versions.findIndex((x) => x.id === m.version);
+    const stage = m.live ? m.looking || (m.reading !== undefined && m.reading < 1 ? `Reading the request, ${Math.round(m.reading * 100)}%` : m.kind === 'part' ? 'Changing one section' : m.kind === 'add' ? 'Adding a section' : m.kind === 'look' ? 'Changing the look' : m.kind === 'whole' ? 'Writing the whole page again' : m.steps.length ? 'Writing the page' : 'Planning the page') : '';
+    fill(el,
+      stage && h('div', null, stage),
+      m.think && h('details', { open: m.live && (m.open ?? !m.steps.length) }, h('summary', null, m.live && !m.steps.length ? 'What it is thinking' : 'What it was thinking'), h('pre', null, m.think)),
+      m.live && m.steps.length > 0 && h('ul', { class: 'steps' }, m.steps.map((s, i) => h('li', { class: i === m.steps.length - 1 ? 'now' : '' }, s))),
+      !m.live && v >= 0 && m.version && h('div', { class: 'made' },
+        h('span', null, m.kind === 'part' ? `Changed ${m.steps[0]}.` : m.kind === 'add' ? `Added ${m.steps[0]}.` : m.kind === 'look' ? 'Changed the styles.' : m.kind === 'whole' ? 'Changed the page.' : `Made a page with ${m.steps.length} parts.`),
+        v !== S.project.current ? h('button', { onclick: () => goVersion(v) }, `Show version ${v + 1}`) : h('span', { class: 'soft' }, `Version ${v + 1}`)));
+  }
+  if (m.web) {
+    const all = [...m.web.sources, ...m.web.photos], n = (x, w) => (x ? `${x} ${w}${x === 1 ? '' : 's'}` : '');
+    el.prepend(h('details', { class: 'web' }, h('summary', null, [n(m.web.sources.length, 'source'), n(m.web.photos.length, 'photo')].filter(Boolean).join(' and ') || 'Nothing', ' from the web'),
+      h('ul', null, all.map((s) => h('li', null, h('a', { href: s.url, onclick: (e) => { e.preventDefault(); native ? tell('link', { text: s.url }) : window.open(s.url, '_blank', 'noopener'); } }, s.title))), m.web.failed.map((f) => h('li', { class: 'soft' }, 'Not reached, ' + f)))));
+  } else if (m.looking && m.mode === 'ask') el.prepend(h('div', null, m.looking));
+  if (m.note) el.append(h('p', { class: 'soft' }, m.note));
+  if (m.error) el.append(h('p', { class: 'oops' }, m.error));
+  if (m.error && !m.live) el.append(h('div', { class: 'plain' }, h('button', { onclick: () => again(m) }, 'Try again')));
+  if (m.tokens) el.append(h('div', { class: 'meta num' }, `${clock(m.seconds || 0)}, ${fmt(m.tokens)} tokens${m.speed ? `, ${fmt(m.speed)} a second` : ''}`));
+  return el;
+}
+function again(m) {
+  if (S.job) return;
+  const list = S.project.messages, me = list[list.indexOf(m) - 1];
+  list.splice(list.indexOf(m) - 1, 2);
+  S.target = me.about ? { name: me.about, tag: '', classes: [], text: '' } : null;
+  setMode(me.mode); submit(me.text);
+}
+/** Paragraphs, lists, bold and code: all an answer needs. */
+function prose(text) {
+  const span = (t) => t.split(/(\*\*[^*]+\*\*|`[^`]+`)/).map((s) => (s.startsWith('**') ? h('strong', null, s.slice(2, -2)) : s.startsWith('`') && s.length > 1 ? h('code', null, s.slice(1, -1)) : s));
+  const out = []; let list = null;
+  for (const line of text.replace(/```\w*\n?/g, '').split('\n')) {
+    const li = /^\s*(?:[-*]|(\d+)[.)])\s+(.*)/.exec(line);
+    if (li) { if (!list) out.push(list = h(li[1] ? 'ol' : 'ul')); list.append(h('li', null, span(li[2]))); continue; }
+    if (!line.trim()) { list = null; continue; }
+    list = null; out.push(h('p', null, span(line.replace(/^#+\s*/, ''))));
+  }
+  return out;
+}
+function drawMessages(down = true) {
+  const box = $('messages'), list = S.project.messages;
+  if (!list.length) return fill(box, starter());
+  fill(box, list.map((m) => (m.role === 'me' ? h('div', { class: 'me' }, m.about && h('span', { class: 'about' }, m.about), m.text) : reply(m))));
+  if (down) box.scrollTop = box.scrollHeight;
+}
+let frame = 0;
+function live() {
+  if (frame) return;
+  frame = setTimeout(() => {
+    frame = 0;
+    if (!S.job) return;
+    const box = $('messages'), low = box.scrollHeight - box.scrollTop - box.clientHeight < 60, old = box.lastElementChild;
+    // open while there is nothing else to see, unless the person decided otherwise
+    const it = S.job.it, plan = 'details:not(.web)', wide = old?.querySelector(plan);
+    if (wide && wide.open !== S.job.shown) it.open = wide.open;
+    const next = reply(it); old.replaceWith(next);
+    S.job.shown = next.querySelector(plan)?.open;
+    const pre = next.querySelector('details[open] pre'); if (pre) pre.scrollTop = pre.scrollHeight;
+    if (low) box.scrollTop = box.scrollHeight;
+    const c = $('cover-text'), time = $('cover-time');
+    // a whole page with its plan is 15,000 to 20,000 tokens
+    if (time && it.tokens > 200) time.textContent = it.tokens < 16000 ? `Usually about ${Math.ceil(((setting.get('compact', false) ? 12000 : 19000) - Math.min(it.tokens, 11000)) / it.speed / 60)} more minutes at this speed` : '';
+    if (c) c.textContent = !it.steps.length ? 'Planning the page' : S.job.drafts ? `Draft, ${it.steps.length - 1} parts so far` : it.steps.length === 1 ? 'Writing the styles' : 'Writing ' + it.steps.at(-1);
+  }, 120);
+}
+function starter() {
+  return h('div', { class: 'start' }, h('h1', null, 'Describe a page. The model on this computer writes it.'),
+    h('p', null, 'Websites, slide decks and infographics work best. Say who it is for, what it must contain and what it should help them do. Write in English: the model was trained on English pages.'),
+    STARTERS.map((s) => h('button', { class: 'brief', onclick: () => { if (s.data) { S.project.data = { [s.data]: table(sampleData[s.data]()) }; drawChips(); drawData(); } $('ask').value = s.brief; grow(); $('ask').focus(); } }, h('b', null, s.title), h('span', null, s.brief))));
+}
+
+// ---------------------------------------------------------------- composer
+
+const table = ({ name, file, rows }) => ({ name, file, rows, columns: describe(rows) });
+function setMode(m) {
+  S.mode = m;
+  document.querySelectorAll('[data-mode]').forEach((b) => b.setAttribute('aria-checked', b.dataset.mode === m));
+  drawSend();
+}
+function drawSend() {
+  $('send').textContent = S.job ? 'Stop' : S.mode === 'ask' ? 'Ask' : page() ? 'Change' : 'Build';
+  $('ask').placeholder = S.mode === 'ask' ? 'Ask for ideas, wording or a second opinion' : S.target ? `What should change in ${S.target.name}?` : page() ? 'Describe a change, or use Point to pick a part' : 'Describe the page you want';
+}
+function drawChips() {
+  fill($('chips'), S.target && h('span', { class: 'chip target' }, h('span', null, S.target.name + (S.target.text ? `: ${S.target.text.slice(0, 34)}` : '')), h('button', { type: 'button', 'aria-label': 'Change the whole page instead', onclick: () => { S.target = null; drawChips(); } }, '×')),
+    Object.values(S.project.data).map((t) => h('span', { class: 'chip' }, h('span', null, `${t.file}, ${t.rows.length} rows`), h('button', { type: 'button', 'aria-label': 'Remove ' + t.file, onclick: () => { delete S.project.data[t.name]; save(); drawChips(); drawData(); } }, '×'))));
+  drawSend();
+}
+function grow() { const t = $('ask'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, innerHeight * 0.4) + 'px'; }
+async function attach(files) {
+  for (const f of files) {
+    if (f.size > 8e6) { toast(`${f.name} is larger than 8 MB. Attach a smaller extract.`, true); continue; }
+    try {
+      const t = parseTable(await f.text(), f.name);
+      S.project.data[t.name] = t; toast(`${f.name}: ${t.rows.length} rows, ${t.columns.length} columns`);
+    } catch (e) { toast(`${f.name} could not be read: ${e.message}`, true); }
+  }
+  save(); drawChips(); drawData();
+}
+
+// ---------------------------------------------------------------- data tab
+
+let plot = {};
+function drawData() {
+  const box = $('tab-data'), all = Object.values(S.project.data);
+  if (!all.length) return fill(box, h('div', { class: 'none' }, h('h2', null, 'No data attached'), h('p', null, 'Attach a CSV or JSON file to try charts on it here and use it in the page. It stays on this computer.'), h('button', { class: 'go', onclick: () => $('file').click() }, 'Attach data')));
+  const t = S.project.data[plot.want ?? plot.table] || all[0];
+  if (plot.table !== t.name) {
+    const nums = t.columns.filter((c) => c.type === 'number'), cats = t.columns.filter((c) => c.type !== 'number');
+    const x = cats.find((c) => c.type === 'date') || cats.find((c) => c.distinct <= 20) || cats[0] || t.columns[0];
+    plot = { table: t.name, type: x.type === 'date' ? 'line' : 'bar', x: x.key, y: (nums.find((c) => c.key !== x.key) || nums[0] || x).key, agg: nums.length ? 'sum' : 'count', y2: '' };
+  }
+  const pick = (label, key, options) => h('label', null, label, h('select', { onchange: (e) => { plot[key] = e.target.value; drawData(); } }, options.map(([v, text]) => h('option', { value: v, ...(plot[key] === v ? { selected: true } : {}) }, text))));
+  const nums = t.columns.filter((c) => c.type === 'number').map((c) => [c.key, c.key]), cols = t.columns.map((c) => [c.key, c.key]);
+  const y = plot.y2 && plot.y2 !== plot.y && !['pie', 'donut'].includes(plot.type) ? [plot.y, plot.y2] : plot.y;
+  const props = { type: plot.type, x: plot.x, y, ...(plot.type !== 'scatter' && plot.agg !== 'sum' ? { agg: plot.agg } : {}), ...(plot.stacked && Array.isArray(y) ? { stacked: true } : {}), ...(plot.horizontal && plot.type === 'bar' ? { horizontal: true } : {}) };
+  const jsx = `<DataChart type="${plot.type}" data={DATA.${t.name}} x=${JSON.stringify(plot.x)} y=${Array.isArray(y) ? `{${JSON.stringify(y)}}` : JSON.stringify(y)}${props.agg ? ` agg="${props.agg}"` : ''}${props.stacked ? ' stacked' : ''}${props.horizontal ? ' horizontal' : ''} />`;
+  const chart = h('div', { style: 'min-height:320px;min-width:0' });
+  const groups = t.columns.find((c) => c.key === plot.x)?.distinct;
+  fill(box,
+    h('div', { class: 'head' }, all.length > 1 ? h('select', { 'aria-label': 'Table', onchange: (e) => { plot = { want: e.target.value }; drawData(); } }, all.map((a) => h('option', { value: a.name, ...(a === t ? { selected: true } : {}) }, a.file))) : h('h2', null, t.file), h('span', { class: 'soft num' }, `${fmt(t.rows.length)} rows, ${t.columns.length} columns`), h('span', { class: 'space' }), h('button', { class: 'b', onclick: () => $('file').click() }, 'Attach more')),
+    h('div', { class: 'plot' }, h('div', { class: 'form' },
+      pick('Chart', 'type', [['bar', 'Bars'], ['line', 'Line'], ['area', 'Area'], ['donut', 'Donut'], ['pie', 'Pie'], ['scatter', 'Scatter'], ['radar', 'Radar']]),
+      pick(plot.type === 'scatter' ? 'Across' : 'By', 'x', cols), pick('Show', 'y', nums.length ? nums : cols), nums.length > 1 && pick('And', 'y2', [['', 'nothing else'], ...nums]),
+      plot.type !== 'scatter' && pick('As', 'agg', [['sum', 'total'], ['mean', 'average'], ['count', 'number of rows']]),
+      Array.isArray(y) && ['bar', 'area'].includes(plot.type) && h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!plot.stacked, onchange: (e) => { plot.stacked = e.target.checked; drawData(); } }), 'Stacked'),
+      plot.type === 'bar' && h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!plot.horizontal, onchange: (e) => { plot.horizontal = e.target.checked; drawData(); } }), 'Horizontal'),
+      h('button', { class: 'go', onclick: () => { S.target = null; setMode('build'); $('ask').value = page() ? `Add this chart to the page, with a short heading that says what it shows: ${jsx}` : `Make a one-page report on ${t.file}. Include this chart: ${jsx}`; grow(); drawChips(); $('ask').focus(); } }, page() ? 'Add to the page' : 'Start a page with it'),
+      h('button', { class: 'b', onclick: () => copy(jsx, 'Chart code copied') }, 'Copy chart code')), chart),
+    groups > 40 && plot.type !== 'line' && plot.type !== 'area' && h('p', { class: 'soft', style: 'margin:0' }, `"${plot.x}" has ${groups} different values. A column with fewer reads better.`),
+    h('div', { class: 'grid' }, h('table', null, h('thead', null, h('tr', null, t.columns.map((c) => h('th', { class: c.type === 'number' ? 'r' : '', scope: 'col' }, c.key, h('small', null, c.type === 'number' ? `${fmt(c.min)} to ${fmt(c.max)}` : `${c.distinct} different`))))),
+      h('tbody', null, t.rows.slice(0, 200).map((r) => h('tr', null, t.columns.map((c) => h('td', { class: c.type === 'number' ? 'r' : '' }, String(r[c.key] ?? '')))))))),
+    t.rows.length > 200 && h('p', { class: 'soft', style: 'margin:0' }, 'The first 200 rows are shown. The page gets all of them.'));
+  if (S.tab === 'data') { root?.unmount(); root = ReactDOM.createRoot(chart); root.render(React.createElement(window.DataChart, { ...props, data: t.rows, height: 320, label: plot.agg === 'count' ? 'Rows' : undefined })); }
+}
+let root;
+
+// ---------------------------------------------------------------- code tab
+
+code.changed((d) => { $('code-run').hidden = $('code-revert').hidden = !d; $('code-note').textContent = d ? 'Not in the preview yet' : page() ? '' : 'The source appears here when there is a page.'; });
+function runCode() {
+  if (S.job) return;
+  const html = code.value();
+  addVersion(html, 'Edited by hand'); save(true); drawVersions(); showPage(); drawTitle(); drawMessages(false);
+}
+
+// ---------------------------------------------------------------- exports
+
+const fileName = (ext) => (S.project.title || 'page').normalize('NFKD').replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-').toLowerCase().slice(0, 60) + '.' + ext;
+function download(name, text) { const a = h('a', { download: name, href: URL.createObjectURL(new Blob([text], { type: 'text/html' })) }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }
+async function copy(text, said) { try { if (native) await tell('copy', { text }); else await navigator.clipboard.writeText(text); toast(said); } catch { toast('Copying was not allowed.', true); } }
+async function doExport(kind) {
+  closePops();
+  if (!page()) return toast('There is no page yet.');
+  const src = viewer.plain(page(), S.project);
+  if (kind === 'copy') return copy(src, 'Source copied');
+  try {
+    let text = src;
+    if (kind !== 'source') { const s = viewer.standalone(page(), S.project); if (s.error) return toast('Fix the mistake in the code first.', true); text = s.html; }
+    if (kind === 'browser') return native ? await tell('browser', { text }) : void window.open(URL.createObjectURL(new Blob([text], { type: 'text/html' })));
+    if (kind === 'standalone' || kind === 'source') {
+      const name = fileName(kind === 'source' ? 'source.html' : 'html');
+      if (!native) return download(name, text);
+      const saved = await tell('save', { name, text }); if (saved) toast('Saved ' + saved);
+      return;
+    }
+    if (!native) return;
+    const saved = await tell(kind, { name: fileName(kind), text, width: 1440 }); if (saved) toast('Saved ' + saved);
+  } catch (e) { toast(String(e.message || e), true); }
+}
+fill($('export-list'), [['standalone', 'Standalone page', 'One HTML file that works offline, except photos from the web'], ['source', 'Source HTML', 'As written, with React from a CDN'], native && ['pdf', 'PDF', 'Slides become one page each'], native && ['png', 'Picture', 'The whole page as a PNG, 1440 px wide'], ['browser', 'Open in browser', native ? 'In your default browser' : 'In a new tab; print there for a PDF'], ['copy', 'Copy the source', 'To paste into an editor']]
+  .filter(Boolean).map(([k, t, s]) => h('button', { class: 'item', onclick: () => doExport(k) }, h('b', null, t), h('small', null, s))));
+
+// ---------------------------------------------------------------- the engine
+
+function drawEngine() {
+  const e = engine, box = $('engine'), gb = (n) => (n / 1e9).toFixed(2);
+  box.hidden = e.phase === 'ready';
+  if (e.phase === 'ready') return;
+  const about = { Q8_0: ['Full quality', '4.5 GB, the version its author demonstrates'], Q4_K_M: ['Smaller and faster', '2.7 GB, for Macs with 8 GB of memory'] };
+  const view = {
+    starting: () => [h('p', { style: 'margin:0' }, 'Loading the model…')],
+    noEngine: () => [h('p', null, 'llama.cpp runs the model, and it is not installed yet. In a terminal:'), h('p', null, h('code', null, 'brew install llama.cpp')), h('div', { class: 'acts' }, h('button', { onclick: () => tell('start') }, 'Check again'))],
+    noModel: () => [h('p', null, 'The model has to be downloaded once. After that everything runs on this Mac.'), h('div', { class: 'acts' }, e.models.map((m) => h('button', { onclick: () => tell('model', { name: m.id }) }, h('b', null, about[m.id][0]), h('br'), h('small', { class: 'soft' }, about[m.id][1]))))],
+    downloading: () => [h('p', { class: 'num', style: 'margin:0' }, e.message || (e.total ? `Downloading the model: ${gb(e.done)} of ${gb(e.total)} GB${rate(e)}` : 'Starting the download')), h('div', { class: 'bar' }, h('i', { style: `width:${e.total ? (100 * e.done) / e.total : 0}%` })), h('div', { class: 'acts' }, h('button', { onclick: () => tell('cancel') }, 'Pause'))],
+    failed: () => [h('p', { class: 'oops' }, e.message), h('div', { class: 'acts' }, h('button', { onclick: () => tell(e.models.some((m) => m.id === e.quant && m.present) ? 'start' : 'model', { name: e.quant }) }, 'Try again'))],
+    offline: () => [h('p', { style: 'margin:0' }, 'The model server is not running. Start it with ', h('code', null, 'scripts/serve.sh'), '.')],
+  }[e.phase];
+  fill(box, view?.());
+}
+let seen = [];
+function rate(e) {
+  seen = [...seen.filter((s) => s[0] > Date.now() - 20000), [Date.now(), e.done]];
+  const [t, n] = seen[0], v = (e.done - n) / ((Date.now() - t) / 1000 || 1);
+  if (seen.length < 4 || v < 1000) return '';
+  const left = (e.total - e.done) / v;
+  return `, ${(v / 1e6).toFixed(1)} MB/s, ${left > 90 ? Math.round(left / 60) + ' min' : Math.round(left) + ' s'} left`;
+}
+function setEngine(state) { Object.assign(engine, state); drawEngine(); drawModel(); }
+
+const dlg = $('settings');
+function drawModel() {
+  const box = $('model-choice'); if (!box || !engine.models) return;
+  fill(box, engine.models.map((m) => h('label', { class: 'opt' }, h('input', { type: 'radio', name: 'quant', checked: m.id === engine.quant, disabled: !!S.job, onchange: () => { dlg.close(); tell('model', { name: m.id }); } }), h('span', null, m.id === 'Q8_0' ? 'Full quality (Q8_0, 4.5 GB)' : 'Smaller and faster (Q4_K_M, 2.7 GB)', h('small', null, m.present ? '' : '  downloads when chosen')))));
+}
+function settings() {
+  const check = (key, def, title, text) => h('label', { class: 'opt', style: 'margin-bottom:10px' }, h('input', { type: 'checkbox', checked: setting.get(key, def), onchange: (e) => setting.set(key, e.target.checked) }), h('span', null, title, h('br'), h('small', { class: 'soft' }, text)));
+  fill(dlg, h('h2', null, 'Settings'),
+    native && h('div', { class: 'field' }, h('b', null, 'Model'), h('div', { id: 'model-choice' })),
+    h('div', { class: 'field' }, h('b', null, 'Writing'),
+      check('thinking', true, 'Plan before writing a new page', 'Slower to start, and the page is better for it. The author recommends it.'),
+      check('thinkEdits', false, 'Plan changes at length', 'For changes that come out wrong. They take about half a minute longer.'),
+      check('compact', false, 'Compact pages', 'Fewer sections and less CSS, done in about half the time.'),
+      check('charts', true, 'Offer the chart component in every page', 'Off: the model draws charts by hand unless data is attached.'),
+      h('label', { class: 'opt' }, 'Variety', h('input', { type: 'range', min: 0.4, max: 1, step: 0.05, value: opt.temperature, style: 'flex:1', oninput: (e) => { setting.set('temperature', +e.target.value); $('temp').textContent = (+e.target.value).toFixed(2); } }), h('span', { id: 'temp', class: 'num soft' }, opt.temperature.toFixed(2))),
+      h('small', null, 'The author suggests 0.6 to 0.8.')),
+    h('label', { class: 'field' }, h('b', null, 'Web search address'), h('input', { type: 'text', placeholder: 'http://localhost:8888', value: setting.get('searxng', ''), oninput: (e) => setting.set('searxng', /^https?:\/\/\S+$/.test(e.target.value.trim()) ? e.target.value.trim() : '') }),
+      h('small', null, 'Optional. With Web on, facts come from Wikipedia. Your own SearXNG server searches the whole web instead, free and without a key: see the README.')),
+    h('label', { class: 'field' }, h('b', null, 'House style'), h('textarea', { rows: 3, placeholder: 'Brand colours, fonts, tone. Added to every new page.', oninput: (e) => setting.set('style', e.target.value), value: opt.style })),
+    h('div', { class: 'end' }, h('button', { class: 'go', onclick: () => dlg.close() }, 'Done')));
+  drawModel(); if (!dlg.open) dlg.showModal();
+}
+
+// ---------------------------------------------------------------- wiring
+
+function drawTitle() { $('project-name').textContent = S.project.title || 'New page'; if (native) tell('title', { name: S.project.title }); else document.title = (S.project.title ? S.project.title + ' – ' : '') + 'Web Coder Studio'; }
+function drawAll() { drawTitle(); drawMessages(); drawChips(); drawVersions(); drawProblems(); drawData(); }
+function setTab(t) {
+  S.tab = t;
+  for (const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-selected', b.dataset.tab === t);
+  for (const n of ['preview', 'code', 'data']) $('tab-' + n).hidden = n !== t;
+  $('preview-tools').hidden = t !== 'preview';
+  if (t === 'data') drawData();
+  if (t === 'preview') viewer.fit();
+}
+const pops = { project: 'projects', colours: 'colour-list', version: 'version-list', export: 'export-list' };
+function closePops() { for (const [b, p] of Object.entries(pops)) { $(p).hidden = true; $(b).setAttribute('aria-expanded', false); } }
+for (const [b, p] of Object.entries(pops)) $(b).addEventListener('click', () => { const open = $(p).hidden; closePops(); if (open) { if (p === 'projects') drawProjects(); if (p === 'colour-list') { sitting = ''; drawColours(); const r = $(b).getBoundingClientRect(); $(p).style.left = r.left - $(b).closest('main').offsetLeft + 'px'; } $(p).hidden = false; $(b).setAttribute('aria-expanded', true); } });
+addEventListener('pointerdown', (e) => { if (!e.target.closest('.pop') && !Object.keys(pops).some((b) => $(b).contains(e.target))) closePops(); });
+addEventListener('blur', () => { if (document.activeElement?.tagName === 'IFRAME') closePops(); });
+addEventListener('keydown', (e) => { if (e.key === 'Escape') { closePops(); if ($('pick').getAttribute('aria-pressed') === 'true') picking(false); } });
+
+$('composer').addEventListener('submit', (e) => { e.preventDefault(); S.job ? S.job.stop.abort() : submit($('ask').value); });
+$('ask').addEventListener('input', grow);
+$('ask').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!S.job) submit($('ask').value); } });
+document.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
+document.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
+document.querySelectorAll('[data-width]').forEach((b) => b.addEventListener('click', () => { document.querySelectorAll('[data-width]').forEach((x) => x.setAttribute('aria-checked', x === b)); viewer.setWidth(+b.dataset.width); }));
+const drawWeb = () => $('web').setAttribute('aria-pressed', setting.get('web', false));
+$('web').addEventListener('click', () => { setting.set('web', !setting.get('web', false)); drawWeb(); toast(setting.get('web') ? 'The next requests may look things up on the web' : 'Web is off: nothing is looked up'); });
+drawWeb();
+$('new').addEventListener('click', () => openProject(blank()));
+$('attach').addEventListener('click', () => $('file').click());
+$('file').addEventListener('change', (e) => { attach([...e.target.files]); e.target.value = ''; });
+$('older').addEventListener('click', () => goVersion(S.project.current - 1));
+$('newer').addEventListener('click', () => goVersion(S.project.current + 1));
+$('pick').addEventListener('click', () => { if (!page() || S.job || S.broken) return toast('There is no finished page to point at yet.'); picking($('pick').getAttribute('aria-pressed') !== 'true'); });
+$('zoom-in').addEventListener('click', viewer.zoomIn); $('zoom-out').addEventListener('click', viewer.zoomOut); $('zoom-now').addEventListener('click', viewer.zoomFit);
+$('reload').addEventListener('click', () => { if (!S.job) showPage(); });
+$('present').addEventListener('click', viewer.present);
+$('code-run').addEventListener('click', () => { runCode(); if (!S.broken) toast('Running your changes'); });
+$('code-revert').addEventListener('click', () => code.set(page()));
+$('settings-open').addEventListener('click', settings);
+
+let depth = 0;
+const files = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+addEventListener('dragenter', (e) => { if (files(e)) { depth++; document.body.classList.add('drop', 'dragging'); } });
+addEventListener('dragleave', (e) => { if (files(e) && --depth <= 0) { depth = 0; document.body.classList.remove('drop', 'dragging'); } });
+addEventListener('dragover', (e) => { if (files(e)) e.preventDefault(); });
+addEventListener('drop', (e) => { if (!files(e)) return; e.preventDefault(); depth = 0; document.body.classList.remove('drop', 'dragging'); attach([...e.dataTransfer.files]); });
+
+const setChat = (w) => { w = Math.max(300, Math.min(w, innerWidth * 0.5)); document.body.style.setProperty('--chat', w + 'px'); setting.set('chat', w); };
+$('split').addEventListener('pointerdown', (e) => {
+  document.body.classList.add('dragging'); $('split').setPointerCapture(e.pointerId);
+  const move = (m) => setChat(m.clientX), up = () => { document.body.classList.remove('dragging'); $('split').removeEventListener('pointermove', move); };
+  $('split').addEventListener('pointermove', move); $('split').addEventListener('pointerup', up, { once: true });
+});
+$('split').addEventListener('keydown', (e) => { const d = { ArrowLeft: -20, ArrowRight: 20 }[e.key]; if (d) setChat($('chat').offsetWidth + d); });
+
+// what the app calls
+window.studio = {
+  engine: setEngine,
+  pinch: (p) => { if (S.tab === 'preview') viewer.pinch(p); },
+  menu: (id) => ({ new: () => openProject(blank()), attach: () => $('file').click(), settings, preview: () => setTab('preview'), code: () => setTab('code'), data: () => setTab('data'), reload: () => $('reload').click(), pick: () => { setTab('preview'); $('pick').click(); }, present: () => { setTab('preview'); viewer.present(); }, zoomIn: viewer.zoomIn, zoomOut: viewer.zoomOut, zoomFit: viewer.zoomFit })[id]?.() ?? (['standalone', 'source', 'pdf', 'png', 'browser'].includes(id) && doExport(id)),
+};
+
+setChat(setting.get('chat', 400));
+S.project = blank();
+try { S.projects = await store.list(); } catch (e) { toast('Saved pages could not be read: ' + (e.message || e), true); }
+// a reply that was being written when the app closed is not coming any more
+for (const p of S.projects) for (const m of p.messages) if (m.live) { m.live = false; m.note = 'Interrupted.'; }
+S.project = S.projects.find((p) => p.id === setting.get('last')) || S.projects[0] || S.project;
+if (native) { viewer.runsInApp(); setEngine(await tell('engine')); } else {
+  const check = async () => { const s = await health(); if (s !== engine.phase) { engine.phase = s; drawEngine(); } setTimeout(check, s === 'ready' ? 15000 : 1500); };
+  check();
+}
+drawAll(); showPage(false); setMode('build'); drawEngine();
+$('ask').focus();

@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Harbour Coffee — Year in review</title>
+  <style>
+    :root { --ink: #20302c; --paper: #f4f7f5; --accent: #0f766e; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; color: var(--ink); background: var(--paper); }
+    main { max-width: 960px; margin: 0 auto; padding: 32px 20px; }
+    .hero h1 { font-size: 44px; margin: 0 0 8px; }
+    .panel { background: #fff; border-radius: 12px; padding: 20px; margin: 20px 0; }
+    .notes button { padding: 10px 16px; border: 0; border-radius: 8px; background: var(--accent); color: #fff; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/react@18.3.1/umd/react.production.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@babel/standalone@7.26.10/babel.min.js"></script>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="text/babel" data-presets="react">
+    const { useState } = React;
+
+    const months = [
+      { month: "Jan", coffee: 420, tea: 210 }, { month: "Feb", coffee: 460, tea: 190 },
+      { month: "Mar", coffee: 510, tea: 220 }, { month: "Apr", coffee: 480, tea: 260 }
+    ];
+
+    function Hero() {
+      return (
+        <header className="hero">
+          <h1>A steady first quarter</h1>
+          <p>Coffee rose in three of four months. All figures are illustrative.</p>
+        </header>
+      );
+    }
+
+    function SalesChart() {
+      return (
+        <section className="panel">
+          <h2>Cups sold by month</h2>
+          <DataChart type="bar" data={months} x="month" y={["coffee", "tea"]} height={260} />
+        </section>
+      );
+    }
+
+    function Notes() {
+      const [count, setCount] = useState(() => Number(localStorage.getItem("n") || 0));
+      return (
+        <section className="notes panel">
+          <h2>Notes</h2>
+          <p>Saved {count} times. <a href="#root">Back to the top</a></p>
+          <button onClick={() => { localStorage.setItem("n", count + 1); setCount(count + 1); }}>Save a note</button>
+        </section>
+      );
+    }
+
+    function App() {
+      return (
+        <main>
+          <Hero />
+          <SalesChart />
+          <Notes />
+        </main>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>

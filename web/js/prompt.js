@@ -1,0 +1,279 @@
+// Everything the model is told. SYSTEM is the author's own prompt, word for word: the model was
+// trained with it, so additions go after it, and only when they are needed.
+//
+// The model was trained on one thing: a brief in, a whole page out. Changes are done in steps it can
+// follow: say in a few words what to change (a plan of limited length), then continue code whose
+// first line is already written. The functions here give each step's words; app.js runs them.
+import { findScript, component, components, titleOf, colourName, topIndent as top } from './page.js';
+import { tablePrompt, facts, shape } from './data.js';
+import { photoPart } from './web.js';
+
+export const SYSTEM = `You design and build polished HTML experiences in React. Turn each brief into the format that best serves its audience and goal: a website or interface, a slide presentation, or an informational page. Follow the requested format when the brief specifies one.
+
+Return only one complete HTML document, from <!doctype html> through </html>. Write all visible text in natural English and set the document language to en. The page must render when opened directly in a browser, without a build step.
+
+Load these scripts in this order:
+https://cdn.jsdelivr.net/npm/react@18.3.1/umd/react.production.min.js
+https://cdn.jsdelivr.net/npm/react-dom@18.3.1/umd/react-dom.production.min.js
+https://cdn.jsdelivr.net/npm/@babel/standalone@7.26.10/babel.min.js
+
+Put all CSS in one <style> block. Put all JSX in one <script type="text/babel" data-presets="react"> block after <div id="root"></div>. Mount with ReactDOM.createRoot(document.getElementById("root")).render(<App />). Use named function components for major sections or slides and descriptive class names so the work can later be moved into Vite.
+
+For websites and interfaces, organize the page around the main visitor task. Make navigation and the interactions requested in the brief work.
+
+For presentations, give each slide one main point and arrange the slides around the takeaway or decision. Provide on-screen navigation and a Save as PDF button that opens the browser print dialog. In print, show all slides in order, with one complete slide per A4 landscape page. Hide on-screen controls and avoid clipped content or blank pages.
+
+For informational pages, make the main takeaway easy to find. Use headings, diagrams, tables, or examples when they help explain the subject. Preserve figures and claims supplied in the brief. Label fictional data as illustrative when needed.
+
+Use semantic markup, visible keyboard focus, and responsive layouts that work at 390px and 1440px. You may choose publicly accessible images that fit the brief. Use direct image URLs, descriptive alt text, and a styled fallback that preserves the layout if an image fails to load.`;
+
+export const CHARTS = `A React component for charts, DataChart, is already loaded in the page. Use it for every chart; do not define it, import it or draw charts by hand.
+<DataChart type="bar" data={rows} x="month" y="sales" />
+type: bar, line, area, pie, donut, scatter or radar. data: an array of objects. x: the label key. y: a number key, or several as {["sales", "returns"]}. Optional: stacked, horizontal, height={320}, prefix="$", suffix="%", colors={["#0f766e", "#d97706"]}, agg="sum" or "mean" or "count" to combine rows that share the same x.`;
+
+const pascal = (k) => { const w = String(k).normalize('NFKD').replace(/[^\w ]|_/g, ' ').trim().split(/\s+/).map((x) => (x[0] || '').toUpperCase() + x.slice(1)).join(''); return /^[A-Z]/.test(w) ? w : 'Value' + w; };
+/** The working parts for a table: charts, totals and filters as components without props, ready to place. */
+export function parts(t, many = false) {
+  const { measure, measures, time, groups } = shape(t), own = many ? pascal(t.name) : '', rows = many ? `${t.name}Rows` : 'rows', q = JSON.stringify;
+  const M = measure ? pascal(measure) : 'Rows', count = measure ? '' : ' agg="count"';
+  const chart = (key, type, what) => ({ name: `${own}${M}By${pascal(key)}`, what, jsx: `<DataChart type="${type}" data={useRows(${rows})} x=${q(key)} y=${q(measure || key)}${count} height={300} />` });
+  return [
+    ...(measures.length ? measures : [null]).slice(0, 3).map((k) => ({ name: `${own}Total${k ? pascal(k) : 'Rows'}`, what: `a figure with its label${time ? ' and how the latest ' + time + ' compares' : ''}`, jsx: `<DataTotal rows={${rows}}${k ? ` y=${q(k)}` : ''}${time ? ` time=${q(time)}` : ''} />` })),
+    time && chart(time, 'line', `a line chart of ${measure || 'rows'} over time`), ...groups.map((g) => chart(g, 'bar', `a bar chart of ${measure || 'rows'} by ${g}`)),
+    ...groups.map((g) => ({ name: `${own}${pascal(g)}Filter`, what: `buttons that filter all charts and totals by ${g}`, jsx: `<DataFilter by=${q(g)} rows={${rows}} />` })),
+  ].filter(Boolean);
+}
+/** The same parts as a script for the page: { names, code }. */
+export function partsOf(data, photos) {
+  const tables = Object.values(data), many = tables.length > 1, all = tables.flatMap((t) => parts(t, many));
+  const table = all.length ? `(() => {\n${tables.map((t) => `const ${many ? t.name + 'Rows' : 'rows'} = DATA.${t.name};`).join('\n')}\n${all.map((p) => `window.${p.name} = function ${p.name}() { return ${p.jsx}; };`).join('\n')}\n})();\n` : '';
+  const names = all.map((p) => p.name), pics = photoPart(photos);
+  return { names, photo: pics, code: `${table}window.__parts = ${JSON.stringify([...names, 'Photo'])};` };
+}
+const given = (t, many) => `Findings from ${t.file}, already worked out. Use these figures exactly as they are, and no others. No currency is known, so write none unless the request names it:\n${facts(t).map((f) => '- ' + f).join('\n')}\n\nA script of the page has loaded these finished components. Place each one you need inside your own cards and sections, without props and without defining it:\n${parts(t, many).map((p) => `<${p.name} /> ${p.what}`).join('\n')}`;
+
+const COMPACT = 'Keep the page compact: at most five sections that fit about two screens, and short CSS (under 90 rules) with shared classes instead of a class for every element.';
+
+/** A new page from a brief: [system, user]. */
+export function brief({ text, data = {}, style = '', charts = true, compact = false }) {
+  const tables = Object.values(data);
+  return [[SYSTEM, (charts && !tables.length) || text.includes('<DataChart') ? CHARTS : '', style && 'House style for every page:\n' + style].filter(Boolean).join('\n\n'),
+    [text, compact ? COMPACT : '', ...tables.map((t) => given(t, tables.length > 1))].filter(Boolean).join('\n\n')];
+}
+
+/** How the plan of a new page begins and ends when data is attached: left alone, the model makes up rows, adds them up in its head and draws its own charts. */
+export const lead = ({ data = {} }) => (Object.keys(data).length ? 'The figures are worked out already and the charts, totals and filters exist as components, so this page needs no calculations and no chart code. My work is the layout, the headline, the short texts around the figures, and the look. ' : '');
+export function decided({ data = {} }) {
+  const tables = Object.values(data), all = tables.flatMap((t) => parts(t, tables.length > 1));
+  return `\n\nDecided: I place ${all.map((p) => `<${p.name} />`).join(', ')} in my sections, define no chart, total or filter myself, and write figures only as they are given. Each section is its own component; App only puts them in order.`;
+}
+
+export const SCRIPT = '<script type="text/babel"';
+/**
+ * A chart component the model has just begun to write by hand: { at, body }, where `body` finishes it
+ * with DataChart. It will not be talked out of writing these, and draws them badly.
+ */
+export function handChart(text, from = 0) {
+  const re = /^([ \t]*)function (\w*(?:Chart|Graph|Plot|Sparkline|Donut|Pie|Bars|Trend)\w*)\(\{([^{}]*)\}\) \{/gm; re.lastIndex = from;
+  for (let m; (m = re.exec(text));) {
+    if (m[2] === 'DataChart') return { at: m.index, body: `${m[1]}// DataChart is loaded by the scripts above.\n\n` };
+    const props = m[3].split(',').map((p) => /^\s*(\w+)/.exec(p)?.[1]).filter(Boolean);
+    if (!props.some((p) => /^(data|rows|list|items|points|series|values|dataset)$/.test(p)) || props.includes('children')) continue;
+    const type = /line|trend|area|spark|time/i.test(m[2]) ? 'line' : /donut|pie/i.test(m[2]) ? 'donut' : 'bar';
+    return { at: m.index + m[0].length, body: `\n${m[1]}  return <DataChart type="${type}" {...{ ${props.join(', ')} }} />;\n${m[1]}}\n\n` };
+  }
+  return null;
+}
+
+/** Everything before the script, made whole when it ended early: the last full CSS rule, then the parts that must follow. */
+export function closeTop(text) {
+  if (/<div id="root">\s*<\/div>/.test(text)) return text.trimEnd() + '\n  ';
+  if (!/<\/style>/i.test(text)) {
+    let depth = 0, safe = 0; const from = text.search(/<style[^>]*>/i);
+    if (from < 0) return text + '\n</head>\n<body>\n  <div id="root"></div>\n  ';
+    for (let i = from; i < text.length; i++) { if (text[i] === '{') depth++; else if (text[i] === '}' && --depth === 0) safe = i + 1; }
+    text = text.slice(0, safe || text.length) + '\n  </style>';
+  }
+  const libs = ['react@18.3.1/umd/react', 'react-dom@18.3.1/umd/react-dom'].map((f) => `  <script src="https://cdn.jsdelivr.net/npm/${f}.production.min.js"></script>`).concat('  <script src="https://cdn.jsdelivr.net/npm/@babel/standalone@7.26.10/babel.min.js"></script>').join('\n');
+  return `${text.trimEnd()}${/react-dom@/.test(text) ? '' : '\n' + libs}${/<\/head>/i.test(text) ? '' : '\n</head>'}${/<body/i.test(text) ? '' : '\n<body>'}\n  <div id="root"></div>\n  `;
+}
+/**
+ * The first lines of a page's script when data is attached. The model gets no rows to see: given
+ * any, it computes and plots by itself, badly. Its first section is begun, or it writes one big App.
+ */
+export const scriptStart = (data, photos = []) => `${SCRIPT} data-presets="react">
+    const { useState, useEffect, useRef } = React;
+
+    // Loaded by the scripts above, to be placed without props in the sections below:
+${[...partsOf(data).names.map((n) => `<${n} />`), ...photos.map((p, i) => `<Photo n={${p.n}} /> ${p.title.slice(0, 60)}`)].map((l) => `    // ${l}`).join('\n')}
+
+    function Header() {
+      return (
+`;
+
+// ---------------------------------------------------------------- what to change
+
+const visible = (c) => [...c.matchAll(/>\s*([A-Za-z0-9][^<>{}]{2,60}?)\s*</g)].map((m) => m[1].replace(/\s+/g, ' ')).slice(0, 5).join(' / ');
+/** Requests for something the page does not have yet. */
+export const isNew = (t) => /^\W*(?:please\s+|can you\s+)?(?:add|insert|include|append|create)\b/i.test(t) && /\b(section|slide|chart|graph|table|timeline|faq|testimonials?|gallery|block|panel|at the (?:end|bottom|top)|to the page|<DataChart)\b/i.test(t);
+
+/** Requests about the look of the whole page. */
+export const isLook = (t) => /\b(everywhere|throughout|whole page|entire page|all over|overall|site-?wide|page-?wide|every section|all sections|dark mode|light mode|colou?r scheme|palette|theme)\b/i.test(t);
+
+/** Which part a request is about: { names, system, user, grammar }. The grammar allows only names that exist. */
+export function route(html, change) {
+  const names = components(html).filter((n) => n !== 'App');
+  const line = (n) => {
+    const c = component(html, n)?.code || '';
+    const tags = ['h1', 'nav', 'table', 'DataChart', 'svg', 'button', 'form', 'img'].filter((t) => c.includes('<' + t)).join(' ');
+    const classes = [...new Set([...c.matchAll(/className="([\w -]+)"/g)].map((m) => m[1]))].slice(0, 7).join(', ');
+    return `${n} | has: ${tags || '-'} | classes: ${classes || '-'} | text: ${visible(c) || '-'}`;
+  };
+  return {
+    names, system: 'You decide which part of a page a change request is about. Answer with one name.',
+    user: `Sections of the page "${titleOf(html)}":\n${names.map(line).join('\n')}\n\nSTYLE | colours, fonts or spacing of the whole page\nNEW | a section that does not exist yet\n\nRequest: ${change}`,
+    grammar: 'root ::= ' + [...names, 'STYLE', 'NEW'].map((n) => JSON.stringify(n)).join(' | '),
+  };
+}
+
+const css = (html) => [...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => m[1]).join('\n').replace(/\/\*[\s\S]*?\*\//g, '');
+const flat = (t) => t.replace(/\s+/g, ' ').trim();
+/** The rules of a stylesheet in order: { at: '@media (…)' or '', sel, body }. A rule that is cut off is left out. */
+export function rulesOf(text) {
+  const out = [], t = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/@import[^;]*;/g, '');
+  const read = (from, to, at) => {
+    for (let i = from; i < to;) {
+      const open = t.indexOf('{', i); if (open < 0 || open >= to) return;
+      let depth = 1, end = open + 1; while (end < to && depth) { if (t[end] === '{') depth++; else if (t[end] === '}') depth--; end++; }
+      if (depth) return;
+      const sel = flat(t.slice(i, open));
+      if (/^@(media|supports|container|layer)\b/.test(sel) && !at) read(open + 1, end - 1, sel); else out.push({ at, sel, body: flat(t.slice(open + 1, end - 1)) });
+      i = end;
+    }
+  };
+  read(0, t.length, '');
+  return out;
+}
+/** Rules as text, one per line, neighbours with the same condition in one block. */
+export function print(rules) {
+  const out = [];
+  for (let i = 0; i < rules.length;) {
+    const { at } = rules[i]; let n = i; while (n < rules.length && rules[n].at === at) n++;
+    const lines = rules.slice(i, n).map((r) => `${r.sel} { ${r.body} }`);
+    out.push(at ? `${at} {\n${lines.map((l) => '  ' + l).join('\n')}\n}` : lines.join('\n')); i = n;
+  }
+  return out.join('\n');
+}
+// the model does not know by sight that #e76f51 is the orange
+const named = (r) => (r.sel === ':root' ? { ...r, body: r.body.replace(/#(?:[0-9a-f]{6}|[0-9a-f]{3})\b/gi, (c) => `${c} /* ${colourName(c)} */`) } : r);
+const fit = (rules, max) => { let n = 0; rules = rules.map(named); return print(rules.filter((r) => (n += r.sel.length + r.body.length + 8) < max)); };
+/** The CSS a piece of JSX uses: the page's variables, and the rules for the classes in it. */
+export function cssFor(html, code, max = 9000) {
+  const words = new Set([...code.matchAll(/["'`\s]([a-z][\w-]*)(?=["'`\s])/g)].map((m) => m[1]));
+  const tags = new Set([...code.matchAll(/<([a-z]\w*)/g)].map((m) => m[1]));
+  return fit(rulesOf(css(html)).filter(({ sel }) => sel === ':root' || [...sel.matchAll(/\.([\w-]+)/g)].some((c) => words.has(c[1])) || tags.has(sel)), max);
+}
+/** What a component uses from the rest of the page, so that it is not written a second time. */
+function around(html, name, code) {
+  const s = findScript(html);
+  const heads = [...s.code.matchAll(/^[ \t]*(const|let|var|function) (\{[^}]*\}|\w+)([^\n]*)/gm)].filter((m) => m[0].search(/\S/) <= (/^[ \t]*/.exec(s.code.slice(s.code.search(/^[ \t]*(?:const|function)/m)))[0].length));
+  const used = heads.filter((m) => !m[2].startsWith('{') && m[2] !== name && m[2] !== 'App' && new RegExp(`\\b${m[2]}\\b`).test(code)).map((m) => {
+    if (m[1] === 'function') return `function ${m[2]}${m[3].replace(/\{\s*$/, '').trimEnd()}`;
+    const at = m.index, body = s.code.slice(at, at + 260).trim().replace(/\s+/g, ' ');
+    return body.length > 220 ? body.slice(0, 220) + ' …' : body;
+  });
+  return used.length ? `Already defined elsewhere in the page, in reach of this component. Use them; do not define them again:\n${used.join('\n')}` : '';
+}
+const extras = (text, data) => [/DataChart|chart|graph|plot/i.test(text) ? CHARTS : '', ...Object.values(data).filter((t) => /DataChart|chart|graph|plot|data/i.test(text) || text.includes('DATA.' + t.name)).map(tablePrompt)];
+
+const PART = 'You edit React pages. You get one component of a page, the CSS rules it uses, and a change to make. Return the complete new version of that component in one ```jsx block, then in one ```css block only the rules that are new or different. Keep the component\'s name, its props and everything the change does not mention.';
+/** Change one component: [system, user]. */
+export function part({ html, name, change, picked, data = {} }) {
+  const code = component(html, name).code;
+  return [PART, [`Component ${name} of the page "${titleOf(html)}":\n\`\`\`jsx\n${code}\n\`\`\``, around(html, name, code), `CSS it uses:\n\`\`\`css\n${cssFor(html, code)}\n\`\`\``, ...extras(change + code, data),
+    picked ? `The change is about this element: <${picked.tag}${picked.classes.length ? ` className="${picked.classes.join(' ')}"` : ''}>${picked.text ? ` with the text "${picked.text}"` : ''}.` : '', `Change: ${change}`].filter(Boolean).join('\n\n')];
+}
+
+const LOOK = 'You restyle web pages. You get the CSS of a page and a change to make. Return in one ```css block only the rules that are new or different: change the variables in :root when that is enough. Do not repeat rules that stay the same.';
+/** Change the look of the whole page: [system, user]. */
+export const look = ({ html, change }) => [LOOK, `CSS of the page "${titleOf(html)}":\n\`\`\`css\n${fit(rulesOf(css(html)), 24000)}\n\`\`\`\n\nChange: ${change}`];
+
+const ADD = 'You add one section to a finished React page. Write it as one function component without props, in one ```jsx block, then its CSS in one ```css block. Match the look of the page: use its CSS variables, its kind of headings and cards. Use class names the page does not have yet. Do not write the rest of the page.';
+/** A new section: [system, user]. One existing section shows the style. */
+export function add({ html, change, data = {} }) {
+  const names = components(html).filter((n) => n !== 'App');
+  const model = names.map((n) => component(html, n).code).filter((c) => /<section|<h2/.test(c) && c.length < 3500).sort((a, b) => b.length - a.length)[0] || '';
+  return [ADD, [`The page "${titleOf(html)}" has these components: ${names.join(', ')}.`, model && `One of them, as an example of the style:\n\`\`\`jsx\n${model}\n\`\`\``, `CSS:\n\`\`\`css\n${cssFor(html, model, 6000)}\n\`\`\``, ...extras(change, data), `Section to add: ${change}`].filter(Boolean).join('\n\n')];
+}
+
+/** The whole page again: [system, user]. The last resort, for a change nothing smaller could make. */
+export const rewrite = ({ html, change, data = {}, style = '' }) => [brief({ text: '', data, style })[0], [`Here is a finished page:\n\n${html}`, ...Object.values(data).map(tablePrompt), `Change this page: ${change}\n\nKeep everything else as it is. Return the complete updated HTML document.`].join('\n\n')];
+
+// ---------------------------------------------------------------- putting it back
+
+const inPage = (code) => `<script type="text/babel">\n${code}\n</script>`;
+const topIndent = (html) => top(findScript(html).code);
+const indent = (code, pad) => { const own = /^[ \t]*/.exec(code)[0]; return code.split('\n').map((l) => (l.trim() ? pad + (l.startsWith(own) ? l.slice(own.length) : l.trimStart()) : '')).join('\n'); };
+
+/** Add rules at the end of the page's CSS, where they win over earlier ones. Rules it already has are left out. */
+export function addCss(html, rules, note) {
+  const key = (r) => (r.at + r.sel + r.body).replace(/[\s;]/g, ''), have = new Set(rulesOf(css(html)).map(key));
+  // of a :root that came back whole, only the variables with a new value
+  const now = Object.fromEntries(rulesOf(css(html)).filter((r) => r.sel === ':root' && !r.at).flatMap((r) => r.body.split(';').map((d) => d.split(':').map((x) => x.trim()))).filter((d) => d.length === 2));
+  const changed = (r) => (r.sel !== ':root' || r.at ? r : { ...r, body: r.body.split(';').map((d) => d.trim()).filter((d) => { const [k, v] = d.split(':').map((x) => x.trim()); return k && v && now[k] !== v; }).map((d) => d + ';').join(' ') });
+  const fresh = rulesOf(rules).map(changed).filter((r) => r.body && !have.has(key(r))), at = html.toLowerCase().lastIndexOf('</style>');
+  if (!fresh.length || at < 0) return html;
+  return `${html.slice(0, at).trimEnd()}\n\n    /* ${note} */\n${indent(print(fresh), '    ')}\n  ${html.slice(at)}`;
+}
+
+/** A component that declares again what the page already has at the top: without that. */
+function withoutCopies(code, old, have) {
+  return code.replace(/^([ \t]+)const (\w+) = (?:[[{(][\s\S]*?\n\1[\]})]+;|[^\n]*;)[ \t]*\n/gm, (all, _, name) => (have.has(name) && !new RegExp(`const ${name}\\b`).test(old) ? '' : all));
+}
+
+const LOOKS = /colou?r|size|big|small|large|tall|wide|narrow|thin|thick|bold|font|space|spac|padd|margin|gap|background|dark|light|bright|left|right|cent|align|layout|border|round|corner|shadow|grid|column|row|hide|position|move|style|design|look|highlight|under|over|beside|next to/i;
+/** Rules for a change of words only: those for classes the page does not have yet. The rest was not asked for. */
+export function onlyNew(html, rules, change) {
+  if (LOOKS.test(change)) return rules;
+  const known = new Set([...css(html).matchAll(/\.([\w-]+)/g)].map((m) => m[1]));
+  return print(rulesOf(rules).filter((r) => [...r.sel.matchAll(/\.([\w-]+)/g)].some((m) => !known.has(m[1]))));
+}
+
+/** Put a changed component back. Null when the reply does not hold it. */
+export function applyPart(html, name, jsx, rules = '') {
+  const reply = inPage(jsx.replace(/^\s*(?:import|export default)\b[^\n]*\n/gm, '')), fresh = component(reply, name), old = component(html, name);
+  if (!fresh || !old) return null;
+  // small helpers that came with it are kept, unless the page has them
+  const have = new Set([...findScript(html).code.matchAll(/^[ \t]*(?:function|const|let|var|class) (\w+)/gm)].map((m) => m[1]));
+  const helpers = components(reply).filter((n) => n !== name && !have.has(n)).map((n) => component(reply, n).code);
+  const pad = topIndent(html), code = [...helpers, withoutCopies(fresh.code, old.code, have)].map((c) => indent(c, pad)).join('\n\n');
+  // one section's change must not reach the rest of the page
+  const own = print(rulesOf(rules).filter((r) => !/^(?::root|html|body|\*|main|#root)(?:\b|$|,)/.test(r.sel)));
+  return addCss(html.slice(0, old.from) + code + html.slice(old.to), own, name);
+}
+
+/** Whether a section can simply be put in. Not in a deck: its slides, titles and counts are separate lists that must agree. */
+export const canAdd = (html, change) => !/@page[^{]*\{[^}]*landscape/i.test(html) && !!applyAdd(html, 'function ZzNew() {\n  return null;\n}', '', change);
+
+/** Put a new section in the page: its code before App, its tag after the last section. Null when there is no place for it. */
+export function applyAdd(html, jsx, rules, change) {
+  const reply = inPage(jsx), first = components(reply)[0], app = component(html, 'App');
+  if (!first || !app) return null;
+  let name = first; const have = new Set(components(html));
+  while (have.has(name)) name += 'Extra';
+  const code = components(reply).filter((n) => n === first || !have.has(n)).map((n) => component(reply, n).code).join('\n\n').replace(new RegExp(`\\b${first}\\b`, 'g'), name);
+  // the lines of App that show one component each, without the page's frame
+  const lines = app.code.split('\n'), shown = lines.map((l, i) => [i, /^\s*<([A-Z]\w*)\b[^<>]*\/>,?\s*$/.exec(l)?.[1]]).filter(([, n]) => n && have.has(n));
+  const body = shown.filter(([, n]) => !/foot|nav|header|control|toast|modal|print|progress|topbar/i.test(n));
+  if (!shown.length) return null;
+  const named = shown.find(([, n]) => new RegExp(`\\b(?:after|below|under|before|above)\\s+(?:the\\s+)?${n}\\b`, 'i').test(change));
+  const before = named ? /\b(?:before|above)\b/i.test(change) : /\bat the (?:top|start|beginning)\b/i.test(change);
+  const [at] = named || (before ? body[0] : body.at(-1)) || shown.at(-1);
+  const like = lines[at], tag = `${/^\s*/.exec(like)[0]}<${name} />${/,\s*$/.test(like) ? ',' : ''}`;
+  lines.splice(before ? at : at + 1, 0, tag);
+  const start = html.lastIndexOf('\n', app.from) + 1;
+  return { name, html: addCss(html.slice(0, start) + indent(code, topIndent(html)) + '\n\n' + html.slice(start, app.from) + lines.join('\n') + html.slice(app.to), rules, name) };
+}
+
+/** A question, answered in words. */
+export const askSystem = (html, data) => `You are a helpful assistant for planning and improving web pages, slide decks and charts. Answer in plain language, short and concrete, without code unless asked. ${html ? `The person is working on the page "${titleOf(html)}". Its sections: ${components(html).filter((n) => n !== 'App').map((n) => `${n} (${visible(component(html, n).code) || 'no text'})`).join('; ')}.` : 'There is no page yet.'}${Object.values(data).map((t) => '\n\n' + tablePrompt(t)).join('')}`;

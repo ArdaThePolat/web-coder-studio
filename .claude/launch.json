@@ -1,0 +1,1 @@
+{ "version": "0.0.1", "configurations": [ { "name": "mock", "runtimeExecutable": "node", "runtimeArgs": ["tests/mock-server.mjs", "8790"], "port": 8790 } ] }

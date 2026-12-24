@@ -1,0 +1,159 @@
+// Tests of the parts that need no browser: reading replies, compiling, drafts, edits, tables.
+import fs from 'fs'; import assert from 'assert/strict'; import { test } from 'node:test';
+import * as page from '../web/js/page.js'; import * as prompt from '../web/js/prompt.js'; import * as web from '../web/js/web.js'; import { parseTable, tablePrompt, facts } from '../web/js/data.js';
+const Babel = {}; new Function('exports', 'module', fs.readFileSync(new URL('../web/vendor/babel.min.js', import.meta.url), 'utf8'))(Babel, {});
+const html = fs.readFileSync(new URL('fixture.html', import.meta.url), 'utf8').trim();
+const lib = (n) => `<!--lib ${n}-->`;
+
+test('a reply with fences and chatter gives only the document', () => {
+  const r = page.extractHtml('Here it is:\n```html\n' + html + '\n```\nEnjoy.');
+  assert.equal(r.html, html); assert.equal(r.complete, true); assert.equal(r.before, 'Here it is:');
+  assert.equal(page.extractHtml(html.slice(0, 900)).complete, false);
+  assert.equal(page.extractHtml('No page here').html, '');
+});
+test('a built page has no Babel, no CDN, and the chart code it needs', () => {
+  const b = page.build(html, { Babel, lib, charts: 'CHARTS', data: { t: [{ a: 1 }] } }).html;
+  assert.ok(!/text\/babel|jsdelivr/.test(b)); assert.ok(b.includes('CHARTS') && b.includes('<!--lib chart-->'));
+  assert.ok(!b.includes('window.DATA'), 'data the page does not use stays out');
+  assert.ok(page.build(html.replace('data={months}', 'data={DATA.t}'), { Babel, lib, data: { t: [{ a: '</script>' }] } }).html.includes('window.DATA = {"t":[{"a":"<\\/script>"}]}'));
+});
+test('a syntax error is reported with its line in the document', () => {
+  const bad = html.replace('A steady first quarter</h1>', 'A steady first quarter');
+  const { error } = page.build(bad, { Babel, lib });
+  const line = bad.split('\n').findIndex((l) => l.includes('</header>')) + 1;
+  assert.ok(Math.abs(error.line - line) <= 1, `${error.line} is not near ${line}`); assert.ok(error.message);
+});
+test('a bracket too many or too few is put right, and nothing else', () => {
+  const same = (h) => h.replace(/\s/g, '');
+  for (const [a, b] of [['y={["coffee", "tea"]}', 'y={["coffee", "tea"])}'], ['setCount(count + 1); }}>', 'setCount(count + 1)); }}>'], ['Number(localStorage.getItem("n") || 0));', 'Number(localStorage.getItem("n") || 0);'], ['</p>\n          <button', '\n          <button']]) {
+    const bad = html.replace(a, b); assert.notEqual(bad, html);
+    const good = page.repair(bad, Babel); assert.ok(good?.clean && !page.build(good.html, { Babel, lib }).error, b);
+  }
+  assert.equal(same(page.repair(html.replace('y={["coffee", "tea"]}', 'y={["coffee", "tea"])}'), Babel).html), same(html));
+  assert.equal(page.repair(html.replace('function Hero() {', 'functoin Hero( {{ ((('), Babel)?.clean ?? false, false);
+});
+test('an error is traced to the function it is about', () => {
+  assert.equal(page.culprit(html, 'Uncaught TypeError: setCount is not a function'), 'Notes');
+  assert.equal(page.culprit(html, "Cannot read properties of undefined (reading 'getItem')"), 'Notes');
+  const inner = html.replace('const [count', 'const mo = (d) => d.getMonth();\n      const [count');
+  assert.equal(page.culprit(inner, 'd.getMonth is not a function'), 'Notes', 'not the helper inside it');
+  assert.equal(page.culprit(html, 'nowhere is not defined'), ''); assert.equal(page.culprit(html, 'Script error.'), '');
+});
+test('drafts of a page cut anywhere compile, and show finished sections only', () => {
+  const at = html.indexOf('function Notes'), d = page.draft(html.slice(0, at + 60));
+  assert.deepEqual(d.sections, ['Hero', 'SalesChart']);
+  for (let n = 200; n < html.length; n += 37) { const x = page.draft(html.slice(0, n)); if (x) assert.ok(!page.build(x.html, { Babel, lib }).error, 'cut at ' + n); }
+});
+test('one section can be taken out and put back changed', () => {
+  assert.deepEqual(page.components(html), ['Hero', 'SalesChart', 'Notes', 'App']);
+  const next = prompt.applyPart(html, 'Hero', 'function Hero() {\n  return <h1>New</h1>;\n}', '.hero h1 { color: red; }\n.panel { background: #fff; border-radius: 12px; padding: 20px; margin: 20px 0; }');
+  assert.ok(next.includes('<h1>New</h1>') && next.includes('.hero h1 { color: red; }') && next.includes('function SalesChart()'));
+  assert.equal(next.split('.panel {').length, 2, 'a rule the page has is not added again');
+  assert.ok(!page.build(next, { Babel, lib }).error);
+  assert.equal(prompt.applyPart(html, 'Hero', 'I cannot do that.'), null);
+  const [, user] = prompt.part({ html, name: 'SalesChart', change: 'x' });
+  assert.ok(user.includes('do not define them again:\nconst months = ['), 'the model is told what is in reach');
+  assert.ok(prompt.cssFor(html, page.component(html, 'Hero').code).includes('.hero h1'));
+  assert.ok(!prompt.cssFor(html, page.component(html, 'Hero').code).includes('.panel'));
+});
+test('a change of one section cannot touch the page', () => {
+  const next = prompt.applyPart(html, 'Hero', page.component(html, 'Hero').code, ':root { --ink: #000; }\nbody { margin: 9px; }\n.hero { padding: 9px; }');
+  assert.ok(next.includes('.hero { padding: 9px; }') && !next.includes('margin: 9px') && !next.includes('--ink: #000'));
+  assert.ok(prompt.isLook('Change the orange to blue everywhere') && !prompt.isLook('Make the button blue'));
+});
+test('a new section goes where it was asked, and compiles', () => {
+  const jsx = 'function Steps() {\n  return <section>Next</section>;\n}', order = (r) => [...page.component(r.html, 'App').code.matchAll(/<([A-Z]\w+) \/>/g)].map((m) => m[1]).join();
+  const at = (change) => { const r = prompt.applyAdd(html, jsx, '.steps { color: red; }', change); assert.ok(!page.build(r.html, { Babel, lib }).error); return order(r); };
+  assert.equal(at('Add next steps'), 'Hero,SalesChart,Notes,Steps');
+  assert.equal(at('Add next steps after the Hero'), 'Hero,Steps,SalesChart,Notes');
+  assert.equal(at('Add next steps at the top'), 'Steps,Hero,SalesChart,Notes');
+  assert.equal(prompt.applyAdd(html, jsx.replace('Steps', 'Notes'), '', 'Add notes').name, 'NotesExtra');
+  assert.ok(prompt.isNew('Add a section about prices') && prompt.isNew('Add this chart to the page') && !prompt.isNew('Add a phone number to the footer') && !prompt.isNew('Make the table wider'));
+});
+test('phone rules stay phone rules, and copies of page data are dropped', () => {
+  const phone = html.replace('  </style>', '    @media (max-width: 600px) { .hero h1 { font-size: 28px; } .panel { padding: 8px; } }\n  </style>');
+  assert.match(prompt.cssFor(phone, page.component(phone, 'Hero').code), /@media \(max-width: 600px\) \{\n  \.hero h1 \{ font-size: 28px; \}\n\}/);
+  assert.equal(prompt.addCss(phone, '@media (max-width: 600px) { .hero h1 { font-size: 28px } }', 'x'), phone);
+  const old = page.component(html, 'SalesChart').code, copy = old.replace('return (', 'const months = [\n        { month: "Jan" }\n      ];\n      const local = 1;\n      return (');
+  const next = page.component(prompt.applyPart(html, 'SalesChart', copy), 'SalesChart').code;
+  assert.ok(!next.includes('const months') && next.includes('const local = 1;'));
+});
+test('CSS rules are added whole, media queries included', () => {
+  const r = prompt.addCss(html, '@media (max-width: 600px) { .hero { padding: 0; } }\n.cut { color: ', 'x');
+  assert.ok(/@media \(max-width: 600px\) \{\s+\.hero \{ padding: 0; \}\s+\}/.test(r) && !r.includes('.cut'));
+});
+test('tables: quotes, separators, number formats, codes and gaps', () => {
+  const a = parseTable('\uFEFFName,Units,Price,Code\n"Smith, J",1200,$4.50,007\n"He said ""hi""",,"$1,300.25",010\n', 'My Sales 2026.csv');
+  assert.equal(a.name, 'my_sales_2026');
+  assert.deepEqual(a.rows, [{ Name: 'Smith, J', Units: 1200, Price: 4.5, Code: '007' }, { Name: 'He said "hi"', Units: null, Price: 1300.25, Code: '010' }]);
+  assert.deepEqual(parseTable('Ay;Ciro\nOcak;1.234,50\nŞubat;980,00\n', 'ciro.csv').rows, [{ Ay: 'Ocak', Ciro: 1234.5 }, { Ay: 'Şubat', Ciro: 980 }]);
+  assert.deepEqual(parseTable('d,v\n2026-01-01,-5\n2026-01-02,(3)\n', 'x.csv').rows.map((r) => r.v), [-5, -3]);
+  assert.deepEqual(parseTable('{"items":[{"a":1},{"a":2}]}', 'x.json').rows, [{ a: 1 }, { a: 2 }]);
+  assert.throws(() => parseTable('only a header', 'x.csv'));
+});
+test('a large table is summarised for the model, a small one is given whole', () => {
+  const big = parseTable('region,units\n' + Array.from({ length: 300 }, (_, i) => `${i % 2 ? 'North' : 'South'},${i}`).join('\n'), 'big.csv');
+  const p = tablePrompt(big);
+  assert.ok(p.includes('Total units by region: North 22500, South 22350') && p.length < 1500);
+  assert.ok(tablePrompt(parseTable('a,b\nx,1\ny,2', 's.csv')).includes('All rows:'));
+});
+test('with data, the figures are worked out and the parts supplied', () => {
+  const t = parseTable('month,region,units\n2025-11,North,4\n2025-12,North,5\n2025-12,South,10\n2026-01,South,6\n2026-01,North,12', 'sales.csv'), data = { sales: t }, f = facts(t).join('\n');
+  for (const said of ['Total units: 37.', 'units in January 2026 was 18, up 20% from December 2025 (15)', 'Highest units: January 2026 with 18. Lowest: November 2025 with 4.', '2025 19, 2026 18 (down 5.26%)', 'North 21 (57% of the total, up 33.33% from 2025 to 2026); South 16 (43% of the total, down 40% from 2025 to 2026)']) assert.ok(f.includes(said), said + '\n' + f);
+  const user = prompt.brief({ text: 'x', data })[1], start = prompt.scriptStart(data), parts = prompt.partsOf(data);
+  for (const name of ['TotalUnits', 'UnitsByMonth', 'UnitsByRegion', 'RegionFilter']) assert.ok([user, start, prompt.decided({ data })].every((x) => x.includes(`<${name} />`)) && parts.names.includes(name), name);
+  assert.ok(!/\bDATA\b|\brows\b/.test(start), 'the model sees no rows'); assert.ok(!page.compile(parts.code, Babel).error); assert.equal(prompt.lead({ data: {} }), '');
+  const two = prompt.partsOf({ sales: t, stock: { ...t, name: 'stock' } });
+  assert.ok(two.names.includes('SalesTotalUnits') && two.names.includes('StockTotalUnits') && !page.compile(two.code, Babel).error);
+  // the parts come along only when the page places one, in the preview and in the source
+  const rows = { sales: t.rows }, uses = html.replace('<Hero />', '<Hero />\n          <UnitsByRegion />');
+  for (const make of [(h) => page.build(h, { Babel, lib, charts: 'CHARTS', data: rows, parts }).html, (h) => page.source(h, { Babel, charts: 'CHARTS', data: rows, parts })]) {
+    assert.ok(/window\.DATA = [\s\S]*CHARTS[\s\S]*window\.UnitsByRegion = /.test(make(uses))); assert.ok(!make(html).includes('window.UnitsByRegion'));
+  }
+  const own = html.replace('    function Hero()', '    function RegionFilter() {\n      return null;\n    }\n\n    const DATA = {\n      sales: []\n    };\n\n    function Hero()');
+  assert.equal(page.dropOwnParts(own, parts.names), html);
+});
+test('prices are averaged, not added up', () => {
+  const t = parseTable('day,units,price\n2026-01-01,2,10\n2026-01-02,4,20', 'x.csv'), f = facts(t).join(' ');
+  assert.ok(f.includes('Total units: 6.') && f.includes('Average price: 15 (10 to 20).') && !f.includes('Total price')); assert.deepEqual(prompt.partsOf({ x: t }).names, ['TotalUnits', 'UnitsByDay']);
+});
+test('photos: short names become addresses, invented ones become real', () => {
+  const pics = ['a', 'b', 'c'].map((n) => ({ url: `https://thumb.wikimedia.org/${n}.jpg`, title: n, credit: 'x', about: n }));
+  const out = web.placePhotos('<img src="photo-2.jpg"><img src="https://images.unsplash.com/photo-15?w=9"><i style="background:url(https://images.unsplash.com/photo-15?w=9)"><img src="./photo-9.jpg"><img src="https://thumb.wikimedia.org/c.jpg">', pics);
+  assert.equal(out, '<img src="https://thumb.wikimedia.org/b.jpg"><img src="https://thumb.wikimedia.org/a.jpg"><i style="background:url(https://thumb.wikimedia.org/a.jpg)"><img src="https://thumb.wikimedia.org/c.jpg"><img src="https://thumb.wikimedia.org/c.jpg">');
+  assert.equal(web.placePhotos('<img src="photo-2.jpg">', []), '<img src="photo-2.jpg">');
+  const parts = prompt.partsOf({}, pics), photo = page.build(html.replace('<Hero />', '<Hero /><Photo n={2} />'), { Babel, lib, parts }).html;
+  assert.ok(photo.includes('window.Photo = ') && photo.includes('b.jpg') && !page.build(html, { Babel, lib, parts }).html.includes('window.Photo'));
+  assert.ok(prompt.scriptStart({}, [{ n: 1, title: 'A' }]).includes('// <Photo n={1} /> A'));
+  const own = web.photoSection(0, 3), added = prompt.applyAdd(html, own.jsx, own.css, 'Add photographs').html;
+  assert.ok(added.includes('<Photo n={3} />') && added.includes('<Photographs />') && !page.build(added, { Babel, lib, parts }).error);
+  for (const [t, n] of [['Make a one-page visitor guide to the Galata Tower in Istanbul: its history. Use real photographs.', 'Galata Tower'], ['Build a site for a small bakery. Warm, not cute.', ''], ['A deck on the history of the Suez Canal', 'Suez Canal'], ['Make a page about İstanbul', 'İstanbul']]) assert.equal(web.subject(t), n);
+  assert.deepEqual(web.parsePlan('FACT: Galata Tower\nPHOTO: Galata Tower\nPHOTO: Bosphorus view\n'), { facts: ['Galata Tower'], photos: ['Galata Tower', 'Bosphorus view'] });
+});
+test('a chart written by hand is finished with DataChart', () => {
+  const t = 'const a = 1;\n    function BarChart({ data, xKey, height = 260 }) {\n      const max', c = prompt.handChart(t);
+  assert.equal(t.slice(0, c.at) + c.body, 'const a = 1;\n    function BarChart({ data, xKey, height = 260 }) {\n      return <DataChart type="bar" {...{ data, xKey, height }} />;\n    }\n\n');
+  assert.equal(prompt.handChart(t, 40), null); assert.equal(prompt.handChart('function ChartCard({ title, children }) {'), null); assert.equal(prompt.handChart('function RevenueTrend() {'), null);
+  const own = '    function DataChart({ data }) {\n      return null;\n    }\n\n', two = html.replace('    function Hero()', own + own + '    function Hero()');
+  assert.equal(page.dropOwnParts(two), html);
+  assert.equal(prompt.handChart('x\n  function DataChart({ data }) {').at, 2);
+  assert.ok(prompt.handChart('function RevenueTrend({ list, region }) {').body.includes('type="line"'));
+});
+test('a stylesheet that was cut off is closed so that the page still works', () => {
+  const script = html.slice(html.indexOf(prompt.SCRIPT));
+  for (const cut of ['.panel { background', '.notes button {', '</style>', '<div id="root">', '<body>']) {
+    const page1 = prompt.closeTop(html.slice(0, html.indexOf(cut) + 12)) + script, b = page.build(page1, { Babel, lib });
+    assert.ok(!b.error && /<\/style>[\s\S]*<body>[\s\S]*<div id="root">/.test(b.html) && page1.split('id="root"').length === 2, cut + '\n' + page1.slice(0, 1800));
+  }
+});
+test('the palette can be read, named and changed', () => {
+  assert.deepEqual(page.palette(html).map((c) => c.name), ['--ink', '--paper', '--accent']);
+  assert.ok(page.recolour(html, { '--accent': '#112233' }).includes('--accent: #112233;'));
+  assert.deepEqual(['#e76f51', '#0f766e', '#2563eb', '#fff', '#111'].map(page.colourName).filter((_, i) => i !== 1), ['orange', 'blue', 'white', 'black']);
+  assert.match(page.colourName('#0f766e'), /teal/);
+  assert.match(prompt.look({ html, change: 'x' })[1], /--accent: #0f766e \/\* (dark )?teal \*\//);
+  assert.equal(page.palette(prompt.addCss(html, ':root { --accent: #1d4ed8; }', 'x')).find((c) => c.name === '--accent').hex, '#1d4ed8');
+  const r = prompt.addCss(html, ':root { --ink: #20302c; --accent: #1d4ed8; }', 'x');
+  assert.match(r, /\/\* x \*\/\s+:root \{ --accent: #1d4ed8; \}/);
+  assert.equal(prompt.onlyNew(html, '.hero { color: red; }\n.fresh { color: blue; }', 'Say hello'), '.fresh { color: blue; }');
+});
