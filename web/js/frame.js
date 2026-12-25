@@ -98,7 +98,7 @@
     const s = getComputedStyle(el), cls = typeof el.className === 'string' ? el.className.trim().split(/\s+/).filter(Boolean) : [];
     tag.textContent = owner(el) || el.tagName.toLowerCase();
     send('picked', { quiet, component: owner(el), tag: el.tagName.toLowerCase(), classes: cls.slice(0, 4), text: (el.dataset.chart ? 'chart' : el.innerText || el.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ').slice(0, 140),
-      s: +el.dataset.s, nth: twins(el).indexOf(el), of: twins(el).length, words: words(el).length > 0 || typing?.on === el, chart: el.dataset.chart, up: !!part(el.parentElement),
+      s: +el.dataset.s, nth: twins(el).indexOf(el), of: twins(el).length, words: words(el).length > 0 || typing?.on === el, chart: el.dataset.chart, src: el.tagName === 'IMG' ? el.getAttribute('src') : undefined, up: !!part(el.parentElement),
       style: { fontSize: parseFloat(s.fontSize), bold: +s.fontWeight >= 600, color: s.color, background: s.backgroundColor, textAlign: s.textAlign } });
   };
   const move = (e) => { const el = part(e.target); if (typing) return; if (el && el !== it) { place(hover, el); hover.firstChild.textContent = owner(el) || el.tagName.toLowerCase(); } else hover.style.display = 'none'; };
@@ -115,18 +115,21 @@
     const was = node.data.replace(/\s+/g, ' ').trim(), same = twins(el).flatMap(words).filter((n) => n.data.replace(/\s+/g, ' ').trim() === was);
     const field = document.createElement('span'); field.contentEditable = 'plaintext-only';
     field.style.cssText = 'outline:2px solid #e5482d;outline-offset:3px;border-radius:1px;cursor:text;min-width:1ch;display:inline-block;white-space:pre-wrap;user-select:text;-webkit-user-select:text';
-    node.replaceWith(field); field.textContent = was; typing = { on: el, el: field, node, was, s: +el.dataset.s, nth: same.indexOf(node), of: same.length };
+    node.replaceWith(field); field.textContent = was; typing = { id: Math.random(), on: el, el: field, node, was, s: +el.dataset.s, nth: same.indexOf(node), of: same.length };
+    // every letter is told at once: the studio may close or change this page before the typing is finished
+    field.addEventListener('input', () => { const { id, s, was, nth, of } = typing || {}; if (id) send('typing', { id, s, was, now: field.textContent.replace(/\s+/g, ' ').trim(), nth, of }); });
     choose(el, true); hover.style.display = 'none';
     focus(); field.focus(); getSelection().selectAllChildren(field);
   }
   function finish(keep) {
     if (!typing) return;
-    const { el, node, was, s, nth, of } = typing, now = el.textContent.replace(/\s+/g, ' ').trim(); typing = null;
+    const { id, el, node, was, s, nth, of } = typing, now = el.textContent.replace(/\s+/g, ' ').trim(); typing = null;
     el.replaceWith(node);
+    if (!keep || now === was || !now) send('typing', { none: true });
     if (!keep || now === was) return;
     if (!now) return send('empty');
     node.data = node.data.replace(node.data.trim(), () => now);      // seen at once; the page is drawn again from its source
-    send('typed', { s, was, now, nth, of });
+    send('typed', { id, s, was, now, nth, of });
   }
   const keys = (e) => {
     if (typing) { e.stopImmediatePropagation(); if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); finish(true); } else if (e.key === 'Escape') { e.preventDefault(); finish(false); } return; }

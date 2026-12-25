@@ -66,7 +66,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         // asked to stop from outside: end as usual, or the model server would stay behind
         signal(SIGTERM, SIG_IGN)
         ended = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-        ended?.setEventHandler { [weak self] in self?.told = true; NSApp.terminate(nil) }
+        // from the run loop, not from this queue: the time limit in applicationShouldTerminate needs the queue
+        ended?.setEventHandler { [weak self] in self?.told = true; RunLoop.main.perform { NSApp.terminate(nil) } }
         ended?.resume()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ a: NSApplication) -> Bool { true }

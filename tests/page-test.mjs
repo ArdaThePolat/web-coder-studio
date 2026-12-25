@@ -115,10 +115,15 @@ test('with data, the figures are worked out and the parts supplied', () => {
   const own = html.replace('    function Hero()', '    function RegionFilter() {\n      return null;\n    }\n\n    const DATA = {\n      sales: []\n    };\n\n    function Hero()');
   assert.equal(page.dropOwnParts(own, parts.names), html);
 });
+test('pages saved by the first version keep the names of their parts', () => {
+  const t = parseTable('Tarih,Bölge,Satış\n2026-01,Kuzey,5\n2026-02,Güney,6', 's.csv'); assert.deepEqual(prompt.partsOf({ s: { ...t } }).names, ['TotalSatis', 'SatisByTarih', 'SatisByBolge', 'BolgeFilter']);
+  const [saved] = prompt.name([{ ...t }], true); assert.deepEqual(prompt.partsOf({ s: saved }).names, ['TotalSatS', 'SatSByTarih', 'SatSByBoLge', 'BoLgeFilter']);
+});
 test('figures are read as they are meant', () => {
   const col = (text, file = 'x.csv') => parseTable(text, file).rows.map((r) => Object.values(r)[0]);
   assert.deepEqual(col('code,n\nE5,1\nE10,2'), ['E5', 'E10'], 'codes are not exponents');
   assert.deepEqual(col('ciro;ay\n1.234;Ocak\n2.500;Mart'), [1234, 2500]); assert.deepEqual(col('ciro;ay\n1,5;Ocak\n2;Mart'), [1.5, 2]); assert.deepEqual(col('v,n\n1.234,a\n2.5,b'), [1.234, 2.5]);
+  assert.deepEqual(col('v;n\n1.250;a\n0.875;b\n2.500;c'), [1.25, 0.875, 2.5], 'decimals, as 0.875 says'); assert.deepEqual(col('v;n\n1.250;2.5\n2.500;3.5'), [1.25, 2.5], 'as another column says');
   assert.deepEqual(col('day,n\n31.12.2025,1\n01.02.2026,2'), ['2025-12-31', '2026-02-01']); assert.deepEqual(col('day,n\n12/31/2025,1\n01/02/2026,2'), ['2025-12-31', '2026-01-02']);
   assert.deepEqual(col('day,n\n03/04/2025,1\n01/02/2026,2'), ['03/04/2025', '01/02/2026'], 'day or month: nobody can tell, so it stays');
   const f = facts(parseTable('month,units\n2026-01,5\n,100\n2026-02,7', 'x.csv')).join(' ');
@@ -135,6 +140,8 @@ test('a page carries only the data it shows, and keeps what is its own', () => {
   const t = parseTable('month,units,note\n2026-01,4,private\n2026-02,5,also private', 'sales.csv'), pay = parseTable('who,salary\nA,12345\nB,2', 'pay.csv');
   const parts = prompt.partsOf({ sales: t, pay }), data = { sales: t.rows, pay: pay.rows }, uses = html.replace('<Hero />', '<Hero /><TotalUnits />');
   for (const out of [page.build(uses, { Babel, lib, charts: '', data, parts }).html, page.source(uses, { Babel, charts: '', data, parts })]) assert.ok(/window\.DATA = /.test(out) && !out.includes('12345') && !out.includes('private'));
+  assert.deepEqual(page.rowsFor('<DataChart type="bar" data={DATA.pay} x="who" y={["who"]} />', data, parts).pay, [{ who: 'A' }, { who: 'B' }], 'a chart takes the columns it names');
+  assert.deepEqual(Object.keys(page.rowsFor('<TotalUnits y="note" />', data, parts).sales[0]), ['month', 'units', 'note'], 'and one named by hand');
   assert.deepEqual(Object.keys(page.rowsFor('<DataChart data={DATA.pay} />', data, parts)), ['pay']); assert.equal(page.rowsFor('Object.keys(DATA)', data, parts).pay.length, 2);
   // a page's own list called DATA is not the studio's
   const own = html.replace('    function Hero()', '    const DATA = [1, 2];\n\n    function Hero()'); assert.equal(page.dropOwnParts(own, parts.names, own), own);
@@ -156,14 +163,28 @@ test('spreadsheets as people export them', () => {
   const t = parseTable('\uFEFFTarih;Şube;Adet;Tutar (TL);;\n01.01.2026;Kadıköy;12;1.250,50;;\n21.03.2026;Üsküdar;9;945,25;;\n;;;;;\nToplam;;21;2.195,75;;', 'satis.csv');
   assert.deepEqual(t.columns.map((c) => c.key), ['Tarih', 'Şube', 'Adet', 'Tutar (TL)']); assert.deepEqual(t.rows.map((r) => r.Tarih), ['2026-01-01', '2026-03-21']); assert.ok(/Toplam/.test(t.left));
   const titled = parseTable('Spring term report,,,\n,,,\nClass,Teacher,Attendance %,Fee\nMaths,Ms A,92%,"$1,200"\nArt,Ms B,N/A,$900', 'r.csv'); assert.deepEqual(Object.keys(titled.rows[0]), ['Class', 'Teacher', 'Attendance %', 'Fee']); assert.equal(titled.rows[0].Fee, 1200);
+  assert.deepEqual(Object.keys(parseTable('date,amount,,,\n2025-01-01,5,a,b,c\n2025-01-02,6,d,e,f', 'x.csv').rows[0]).slice(0, 2), ['date', 'amount'], 'headings may be few'); assert.equal(parseTable('товар,шт\nчай,3\nкофе,4\nИтого,7', 'x.csv').rows.length, 2);
   assert.equal(parseTable('team,n\nTotally Fit,3\nOthers,4\nTotally Fit,5', 'x.csv').rows.length, 3); assert.throws(() => parseTable('PK\x03\x04...', 'x.xlsx'), /export it as CSV/);
 });
 test('a plain wish about a chart is granted without the model', () => {
-  assert.deepEqual(hand.chartWish('pls chart of class more big and color green, i no like blue'), { colors: '#0f8a4b', by: 120 }); assert.deepEqual(hand.chartWish('make the chart a donut'), { type: 'donut' }); assert.deepEqual(hand.chartWish('Make the line chart orange instead of blue'), { colors: '#e8701a' });
-  for (const other of ['Add a green chart of sales', 'make the heading green', 'Give the chart a larger title', 'explain the chart', 'Make the chart section green']) assert.equal(hand.chartWish(other), null, other);
+  assert.deepEqual(hand.chartWish('pls chart of class more big and color green, i no like blue', 'month class revenue'), { colors: '#0f8a4b', by: 120 }); assert.deepEqual(hand.chartWish('make the chart a donut'), { type: 'donut' }); assert.deepEqual(hand.chartWish('Make the line chart orange instead of blue'), { colors: '#e8701a' });
+  assert.deepEqual(hand.chartWish('The chart is too big, make it smaller'), { by: -80 }); assert.deepEqual(hand.chartWish('make the chart not so big'), { by: -80 });
+  for (const other of ['Make the top bar green', 'Make the progress bar red', 'Make the navigation bar bigger', 'make the chart labels bigger', 'headings blue above the chart', 'make the chart green and show profit instead of revenue', 'Add a green chart of sales', 'make the heading green', 'Give the chart a larger title', 'explain the chart', 'Make the chart section green']) assert.equal(hand.chartWish(other), null, other);
   const code = 'function A() { return <div><RevenueByMonth /><RevenueByClass height="400" /><TotalRevenue /></div>; }', wish = { colors: '#0f8a4b', by: 120, type: 'pie' };
   assert.equal(hand.setChart(code, Babel, wish, 'chart of class').code, code.replace('<RevenueByClass height="400"', '<RevenueByClass type="pie" colors="#0f8a4b" height="520"'));
   assert.equal(hand.setChart(code, Babel, wish, 'the chart'), null, 'two charts and no name'); assert.ok(hand.setChart(code, Babel, wish, 'this chart', code.indexOf('<RevenueByMonth')).code.includes('<RevenueByMonth type="pie"'));
+});
+test('words given exactly are put in without the model', () => {
+  const w = (t) => hand.wordsWish(t)?.words; assert.equal(w('Change the headline to: Clay nights in Kadıköy'), 'Clay nights in Kadıköy'); assert.equal(w('make the headline say "Open late"'), 'Open late'); assert.equal(w("Change this to 'Book now'"), 'Book now');
+  for (const other of ['Change the headline to something shorter', 'make the headline shorter and more direct', 'Change the heading of the visit section to: Find us', 'make this blue', 'Change the title and the button to: Go']) assert.equal(hand.wordsWish(other), null, other);
+  const code = 'function A() { return <h1 className="x">Clay nights in <em>Kadık Demir.</em></h1>; }', wish = { what: 'heading', words: 'Clay & more' };
+  assert.equal(hand.setWords(code, Babel, wish).code, 'function A() { return <h1 className="x">Clay &amp; more</h1>; }'); assert.equal(hand.setWords(code.replace('<em>', '<em>{name}'), Babel, wish), null); assert.equal(hand.setWords(code + code.replace('A()', 'B()'), Babel, wish), null);
+  assert.deepEqual(prompt.lost('<h1>Kadık Demir</h1>', 'A studio in Kadıköy by Ayşe, Istanbul'), ['Kadıköy', 'Ayşe']); assert.deepEqual(prompt.lost('<h1>KADIKÖY</h1> Kadıköy', 'in Kadıköy'), []);
+});
+test('one picture of a list is replaced, not all', () => {
+  const code = 'const who = [{ p: "a.jpg" }, { p: "b.jpg" }];\nfunction A() { return <div>{who.map((x) => <img src={x.p} />)}</div>; }', start = code.indexOf('<img');
+  assert.equal(hand.setPicture(code, Babel, { start, was: 'b.jpg', now: 'me.png', nth: 1, of: 2 }).code, code.replace('b.jpg', 'me.png')); assert.ok(hand.setPicture(code, Babel, { start, was: 'c.jpg', now: 'me.png', nth: 1, of: 2 }).error);
+  assert.ok(hand.setPicture('<img src="a.jpg" />', Babel, { start: 0, was: 'a.jpg', now: 'me.png' }).code.includes('src="me.png"'));
 });
 test('figures that are not in the data are named', () => {
   const t = parseTable('month,class,students,revenue\n2026-01,Vinyasa,142,630\n2026-01,Yin,130,450\n2026-02,Vinyasa,148,720\n2026-02,Yin,128,420', 'c.csv'), data = { c: t };
@@ -179,6 +200,7 @@ test('what a change did is told truly', () => {
   assert.equal(prompt.spell('<h2>Find us in Kadıkōy</h2>', 'Find us in Kadıköy'), '<h2>Find us in Kadıköy</h2>'); assert.equal(prompt.spell('<b>Ders Ayert</b>', "yazısı 'Ders Ayırt' olsun"), '<b>Ders Ayırt</b>');
   assert.equal(prompt.spell('<a href="https://kadikoy.example/">Kadıköy</a>', 'Kadıköy'), '<a href="https://kadikoy.example/">Kadıköy</a>', 'an address keeps its plain letters'); assert.equal(prompt.spell('<p>Ayert</p>', 'Ayırt', '<p>Ayert</p>'), '<p>Ayert</p>', 'what the page had stays');
   assert.equal(prompt.spell('<h2>in Kadıkōy</h2><h3>Kadıkōy</h3>', 'Kadıköy', '<h3>Kadıkōy</h3>'), '<h2>in Kadıköy</h2><h3>Kadıköy</h3>', 'a mark that was wrong before is put right too');
+  for (const [text, ask] of [['<img src="photos/Zurich-old-town.jpg"> <a href="https://Zurich.example/Zurich">hello@Zurich.example</a>', 'Zürich'], ['Our Cake is fresh', 'a site for my Café'], ['Senior classes', 'Señor Pablo teaches'], ['Drei Küchen', 'Meine Küche zeigen']]) assert.equal(prompt.spell(text, ask), text, ask);
   assert.ok(prompt.askSystem(html, {}, 'how do I put this online?').includes('Standalone page') && !prompt.askSystem(html, {}, 'is anything missing?').includes('Standalone page'));
   assert.equal(web.subject('Make a one-page report on classes.csv. Include this chart: <DataChart type="line" data={DATA.classes} x="month" />'), '');
   const icon = '<style>\n    .a { color: red; }\n  </style><button><svg viewBox="0 0 9 9"></svg></button>', sized = page.sizeIcons(icon); assert.ok(sized.includes(':where(svg') && page.sizeIcons(sized) === sized); assert.equal(page.sizeIcons('<style></style><svg width="9"></svg>'), '<style></style><svg width="9"></svg>');

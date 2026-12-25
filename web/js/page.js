@@ -110,17 +110,21 @@ function beforeBodyEnd(html, markup) {
 }
 
 const NONE = { names: [], code: '', photo: '', tables: [] };
-/** The rows a page is given: only of the tables it uses, and only the columns its parts need. A page is made to be shared. */
+/**
+ * The rows a page is given: only of the tables it uses, and only the columns its charts and parts
+ * name. A page is made to be shared. Code that reads a table by itself gets all of it.
+ */
 export function rowsFor(code, data, parts = NONE) {
-  const out = {};
+  const out = {}, tags = (n) => [...code.matchAll(new RegExp(`<${n}\\b(?:[^>"'{]|"[^"]*"|'[^']*'|\\{(?:[^{}]|\\{[^{}]*\\})*\\})*>`, 'g'))].map((m) => m[0]);
   for (const [name, rows] of Object.entries(data)) {
-    const t = parts.tables?.find((x) => x.name === name), whole = new RegExp(`\\bDATA\\s*(?:\\.\\s*${name}\\b|\\[\\s*["']${name}["'])`).test(code) || (/\bDATA\b/.test(code) && !/\bDATA\s*(?:\.\s*\w|\[\s*["'])/.test(code));
-    if (whole) out[name] = rows;
-    else {
-      const columns = [...new Set(Object.entries(t?.needs || {}).filter(([n]) => new RegExp(`<${n}\\b`).test(code)).flatMap(([, c]) => c))];
-      if (columns.length) out[name] = rows.map((r) => Object.fromEntries(columns.map((c) => [c, r[c]])));
-      else if (Object.keys(t?.needs || {}).some((n) => new RegExp(`<${n}\\b`).test(code))) out[name] = rows.map(() => ({}));       // only counted
-    }
+    const use = `DATA\\s*(?:\\.\\s*${name}\\b|\\[\\s*["']${name}["']\\s*\\])`, count = (t) => t.match(new RegExp(use, 'g'))?.length || 0;
+    const charts = tags('DataChart').filter((t) => new RegExp(`\\sdata=\\{\\s*${use}\\s*\\}`).test(t) && ['x', 'y'].every((k) => { const v = new RegExp(`\\s${k}=("[^"]*"|\\{[^{}]*\\})`).exec(t)?.[1].match(/"[^"]*"|'[^']*'/g); return v?.every((s) => s.slice(1, -1) in (rows[0] || {})); }));       // one that names no column of the table finds its own
+    if (count(code) > charts.length || (/\bDATA\b/.test(code) && !/\bDATA\s*(?:\.\s*\w|\[\s*["'])/.test(code))) { out[name] = rows; continue; }
+    const t = parts.tables?.find((x) => x.name === name), placed = Object.entries(t?.needs || {}).map(([n, c]) => [tags(n), c]).filter(([l]) => l.length);
+    if (!charts.length && !placed.length) continue;
+    const said = [...charts, ...placed.flatMap(([l]) => l)].join(' '), needs = new Set(placed.flatMap(([, c]) => c));
+    const columns = Object.keys(rows[0] || {}).filter((c) => needs.has(c) || said.includes(JSON.stringify(c)) || said.includes(`'${c}'`));
+    out[name] = rows.map((r) => Object.fromEntries(columns.map((c) => [c, r[c]])));
   }
   return out;
 }
@@ -141,7 +145,7 @@ function needs(code, { Babel, charts, data, parts, chartLib }) {
  * No connections, frames or forms. A picture's address can still carry a little text out: pages use
  * pictures from anywhere, so that is left open, and the README says so.
  */
-export const POLICY = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com; style-src 'unsafe-inline' https:; img-src https: data: blob:; font-src https: data:; media-src https: data: blob:; form-action 'none'; base-uri 'none'">`;
+export const POLICY = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://cdn.tailwindcss.com https://esm.sh https://code.jquery.com https://d3js.org; worker-src blob:; style-src 'unsafe-inline' https:; img-src https: data: blob:; font-src https: data:; media-src https: data: blob:; form-action 'none'; base-uri 'none'">`;
 
 /** The same for a page's plain scripts. Its line count stays: errors are told by line. */
 const guardPlain = (html, Babel) => html.replace(/(<script(?![^>]*\b(?:src|type=["']?(?:text\/babel|application\/|importmap)))[^>]*>)([\s\S]*?)(<\/script>)/gi, (all, open, code, end) => {

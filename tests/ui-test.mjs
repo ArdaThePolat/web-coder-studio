@@ -159,7 +159,7 @@ const parts = {
     const g = await studio(); await g.submit('Make a page'); await g.version(1); await g.shown('Save a note'); await wait(600);
     const box = async (sel, n = 0) => { const f = await (await g.$('#sheet iframe')).boundingBox(), r = await g.frame2().evaluate((s, n) => { const b = document.querySelectorAll(s)[n].getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; }, sel, n); return [f.x + r[0], f.y + r[1]]; };
     const click = async (sel, n = 0, count = 1) => { await g.mouse.click(...await box(sel, n), { count }); await wait(150); };
-    const press = async (label) => { await g.evaluate((l) => [...document.querySelectorAll('#hand button')].find((b) => b.ariaLabel === l || b.textContent === l).click(), label); await wait(900); };
+    const press = async (label) => { await wait(80); await g.evaluate((l) => [...document.querySelectorAll('#hand button')].find((b) => b.ariaLabel === l || b.textContent === l).click(), label); await wait(900); };
     const body = () => g.frame2().evaluate(() => document.body.innerText), src = () => g.$eval('#code-text', (e) => e.value);
     await g.click('#pick'); await g.frame2().waitForFunction(() => document.documentElement.style.cursor === 'default'); await click('h1', 0, 2); await g.keyboard.type('Typed <by> {hand} & kept'); await g.shot('typing'); await g.keyboard.press('Enter'); await wait(900);
     ok('double-click and type changes the words', (await body()).includes('Typed <by> {hand} & kept') && (await src()).includes('Typed &lt;by&gt; &#123;hand&#125; &amp; kept') && await g.text('#version') === 'Version 2 of 2', await g.text('#version'));
@@ -177,6 +177,15 @@ const parts = {
     await g.keyboard.down('Meta'); await g.keyboard.press('z'); await g.keyboard.up('Meta'); await wait(900); ok('⌘Z in the page brings it back', (await body()).includes('Cups sold'));
     await g.evaluate(() => window.studio.menu('undo')); await wait(900); const undone = await src(); await g.evaluate(() => window.studio.menu('redo')); await wait(900); ok('the menu undoes and redoes too', undone.includes('Cups sold') && undone !== await src());
     await click('.notes button'); ok('the page’s own buttons rest while it is changed', (await body()).includes('Saved 0 times'));
+    { const n = +(/of (\d+)/.exec(await g.text('#version'))[1]); await g.submit('Change the headline to: Clay nights in Kadıköy'); await g.version(n + 1); await wait(900); ok('words given exactly are put there exactly', (await src()).includes('<h1>Clay nights in Kadıköy</h1>') && /Changed the words/.test(await g.text('#messages')), await body()); await g.click('#pick'); await wait(300); }
+    // words being typed are kept, whatever is pressed next
+    await click('.hero p', 0, 2); await g.keyboard.type('Typed, then Done'); await press('Done'); ok('typing is kept by Done', (await src()).includes('Typed, then Done') && (await body()).includes('Typed, then Done'));
+    await g.click('#pick'); await wait(300); await click('h1', 0, 2); await g.keyboard.type('Typed, then larger'); const before = await size(); await press('Larger text'); ok('and by a button of the bar', (await src()).includes('Typed, then larger') && await size() > before);
+    await click('.hero p', 0, 2); await g.keyboard.type('Never mind'); await g.keyboard.press('Escape'); await wait(200); await press('Done'); ok('but not after Escape', !(await src()).includes('Never mind'));
+    await g.click('#pick'); await wait(300); await click('.hero p', 0, 2); await g.keyboard.type('Typed, then left'); await g.click('#new'); await wait(300); await g.click('#project'); await g.click('#projects .item button'); await wait(900); ok('and by opening another page', (await src()).includes('Typed, then left'));
+    // a version that was followed by others is not changed any more
+    const n = +(/of (\d+)/.exec(await g.text('#version'))[1]); await g.submit('Say it another way'); await g.version(n + 1); await g.click('#older'); await wait(500); const old = await src(); await g.click('#pick'); await wait(300); await click('.hero p', 0, 2); await g.keyboard.type('On an older one'); await g.keyboard.press('Enter'); await wait(900);
+    ok('an edit of an older version is a new one', await g.text('#version') === `Version ${n + 2} of ${n + 2}`, await g.text('#version')); await g.evaluate((n) => { document.querySelector('#version').click(); [...document.querySelectorAll('#version-list button')].find((b) => b.innerText.startsWith(n + '.')).click(); }, n); await wait(500); ok('and the older one is as it was', await src() === old);
     await press('Done'); await click('.notes button'); ok('and work again afterwards', (await body()).includes('Saved 1 times'));
     ok('nothing went wrong in the studio', !g.errors.length, g.errors.join());
   },
@@ -192,7 +201,10 @@ const parts = {
     ok('the next one follows by itself', await g.shown('Changed by the mock') && await g.$eval('#queue', (q) => q.hidden));
     await g.submit('Say it slowly, in blue'); await g.submit('Say it again in green'); await g.$eval('#ask', (e) => { e.value = ''; }); await g.click('#send'); await wait(500);
     ok('stopping pauses the line', /The next requests are waiting/.test(await g.text('#queue')) && await g.text('#version') === 'Version 2 of 2', await g.text('#queue'));
-    await g.click('#queue .go'); await g.version(3); ok('Go on takes it up again', true);
+    await g.submit('Say it another way first'); await g.version(3); ok('what is asked now does not start the others', /The next requests are waiting/.test(await g.text('#queue')), await g.text('#queue'));
+    await g.click('#queue .go'); await g.version(4); ok('Go on takes it up again', true);
+    // the code is locked where the model writes, and only there
+    await g.submit('Say it slowly once more'); await wait(300); const locked = () => g.$eval('#code-text', (e) => e.readOnly), a = await locked(); await g.click('#new'); await wait(200); const b2 = await locked(); await g.evaluate(() => [...document.querySelectorAll('#queue .busy button')].find((b) => b.textContent === 'Show').click()); await wait(200); ok('the code is locked only where the model writes', a && !b2 && await locked()); await g.version(5); ok('and free afterwards', !(await locked()));
     ok('nothing went wrong in the studio', !g.errors.length, g.errors.join());
   },
   async pictures() {

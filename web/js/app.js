@@ -25,7 +25,7 @@ const opt = { get temperature() { return setting.get('temperature', 0.7); }, get
 
 const saving = new Map();
 function save(now, p = S.project) {
-  const empty = !p.messages.length && !p.versions.length && !Object.keys(p.data).length && !p.photos?.length;
+  const empty = !p.messages.length && !p.versions.length && !Object.keys(p.data).length && !p.photos?.length && S.job?.project !== p && !S.queue.some((q) => q.project === p);
   if (empty && !S.projects.includes(p)) return;
   p.updated = Date.now();
   // what was taken out of a page that holds nothing else is not left behind on the disk
@@ -38,9 +38,9 @@ function save(now, p = S.project) {
 }
 /** Write what is still waiting to be written: the window is closing. */
 let closing = false;
-const flush = () => { closing = true; setting.set('showing', ''); return Promise.all([...saving.values()].map((x) => { clearTimeout(x[0]); return x.write(); })); };
+const flush = () => { closing = true; try { settle(); } catch { /* closing goes on */ } setting.set('showing', ''); return Promise.all([...saving.values()].map((x) => { clearTimeout(x[0]); return x.write(); })); };
 /** Code typed in the Code tab and not run yet becomes a version, so that nothing replaces it unseen. */
-const settle = () => { if (code.dirty() && !working()) runCode(); };
+const settle = () => { commitTyped(); if (code.dirty() && !working()) runCode(); };
 function openProject(p) {
   settle();
   editing(false); S.project = p; S.target = S.plot = null; S.problems = []; S.broken = null;
@@ -82,7 +82,7 @@ function showPage(keep = true) {
   $('export').disabled = !html;
   S.chosen = null; drawHand();
   if (!html) { viewer.clear(); if (!working()) cover('empty'); return; }
-  if (S.held) { viewer.clear(); return cover('held'); }
+  if (S.held === S.project.id) { viewer.clear(); return cover('held'); }
   // a page can keep the whole window from answering. One that did is not opened by itself the next time
   if (!closing) setting.set('showing', S.project.id);
   clearTimeout(alive); alive = setTimeout(() => setting.set('showing', ''), 4000);
@@ -94,7 +94,7 @@ function cover(kind) {
   if (kind === 'empty') fill(c, h('div', null, h('p', null, 'The page appears here.')));
   else if (kind === 'writing') fill(c, h('div', null, h('div', { class: 'shimmer', 'aria-hidden': 'true' }, h('i'), h('i'), h('i'), h('i')), h('p', { id: 'cover-text' }, 'Planning the page'), h('p', { id: 'cover-time' })));
   else if (kind === 'draft') { c.className = 'over'; fill(c, h('span', { id: 'cover-text' }, 'Draft')); }
-  else if (kind === 'held') fill(c, h('div', null, h('p', null, 'The studio stopped while this page was open, so it was not opened again by itself.'), h('div', { class: 'made', style: 'justify-content:center' }, h('button', { onclick: () => { S.held = false; showPage(); } }, 'Show it'), h('button', { onclick: () => setTab('code') }, 'Look at its code'))));
+  else if (kind === 'held') fill(c, h('div', null, h('p', null, 'The studio stopped while this page was open, so it was not opened again by itself.'), h('div', { class: 'made', style: 'justify-content:center' }, h('button', { onclick: () => { S.held = ''; showPage(); } }, 'Show it'), h('button', { onclick: () => setTab('code') }, 'Look at its code'))));
   else if (kind === 'broken') {
     const { line, message } = S.broken, lines = page().split('\n'), from = Math.max(0, line - 4);
     fill(c, h('div', null, h('p', { class: 'oops' }, `The code has a mistake on line ${line}: ${message}`),
@@ -112,8 +112,8 @@ function addVersion(html, label, p = S.project) {
 function goVersion(i) {
   const to = S.project.versions[i];
   if (working() || !to) return;
-  settle(); S.held = false;
-  S.project.current = S.project.versions.indexOf(to); S.target = null; save(); drawChips(); showPage(); drawMessages(false);
+  settle(); S.held = '';
+  S.project.current = Math.max(0, S.project.versions.indexOf(to)); S.target = null; save(); drawChips(); showPage(); drawMessages(false);
 }
 function drawVersions() {
   const { versions, current } = S.project;
@@ -145,12 +145,14 @@ viewer.listen((m) => {
   else if (m.studio === 'link') { toast('Opening ' + new URL(m.url).host); native ? tell('link', { text: m.url }) : window.open(m.url, '_blank', 'noopener'); }
   else if (m.studio === 'print') doExport('pdf');
   else if (m.studio === 'unpick') editing(false);
+  else if (m.studio === 'typed' && !S.editing && !working() && performance.now() - left < 1000 && m.id !== kept) { typed = m; commitTyped(true); }       // the last letters, on their way while Done was pressed
   else if (!S.editing || working()) { /* the rest only counts while the page is being changed by hand */ }
   else if (m.studio === 'picked') {
     S.chosen = m.none ? null : m;
-    S.target = m.component && component(page(), m.component) ? { name: m.component, s: m.s, tag: m.tag, classes: m.classes || [], text: m.text } : null;
+    S.target = m.component && component(page(), m.component) ? { name: m.component, s: m.s, chart: m.chart, tag: m.tag, classes: m.classes || [], text: m.text } : null;
     viewer.chosen(S.chosen); setMode('build'); drawChips(); drawHand();
-  } else if (m.studio === 'typed') applyEdit((c) => hand.setText(c, window.Babel, { start: m.s, was: String(m.was), now: String(m.now), nth: m.nth, of: m.of }));
+  } else if (m.studio === 'typing') typed = m.none ? null : m;
+  else if (m.studio === 'typed') { if (m.id !== kept) { typed = m; commitTyped(); } }
   else if (m.studio === 'notext') toast('There is no text of its own here. Double-click the words themselves.');
   else if (m.studio === 'empty') toast('To take it away, choose it and press Delete.');
   else if (m.studio === 'key') ({ delete: () => act('remove'), duplicate: () => act('duplicate'), up: () => act('move', { by: -1 }), down: () => act('move', { by: 1 }), undo, redo })[m.key]?.();
@@ -158,7 +160,21 @@ viewer.listen((m) => {
 
 // ---------------------------------------------------------------- changing it by hand
 
+let typed = null, kept = 0, left = 0;      // words being typed over, and the last ones that were kept
+/** Keep the words being typed: whatever is pressed next works on the page with them in it. */
+function commitTyped(late) {
+  const m = typed; typed = null;
+  if (!m || !(S.editing || late) || !m.now || m.now === m.was) return;
+  kept = m.id;
+  applyEdit((c) => {
+    const out = hand.setText(c, window.Babel, { start: m.s, was: String(m.was), now: String(m.now), nth: m.nth, of: m.of });
+    // words that come from a list above the chosen part move it along
+    if (S.chosen && !out.error) { let i = 0; while (i < c.length && c[i] === out.code[i]) i++; if (i < S.chosen.s) out.start = S.chosen.s + out.code.length - c.length; }
+    return out;
+  });
+}
 function editing(on) {
+  if (!on) { commitTyped(); if (S.editing) left = performance.now(); }
   if (on && (!page() || S.broken || working())) return toast(working() ? 'Wait until the model has finished with this page.' : 'There is no finished page to change yet.');
   if (on) settle();
   S.editing = on; S.chosen = null; if (!on) S.target = null;
@@ -170,18 +186,22 @@ const sitting = { id: '', past: [], next: [] };
 function keep(html, label = 'Edited by hand') {
   const p = S.project, v = p.versions[p.current];
   if (html === v.html) return false;
-  if (v.id === sitting.id) { sitting.past.push(v.html); v.html = html; v.at = Date.now(); } else { const was = v.html; addVersion(html, label); Object.assign(sitting, { id: p.versions[p.current].id, past: [was] }); }
+  if (v.id === sitting.id && p.current === p.versions.length - 1) { sitting.past.push(v.html); v.html = html; v.at = Date.now(); } else { const was = v.html; addVersion(html, label); Object.assign(sitting, { id: p.versions[p.current].id, past: [was] }); }
   sitting.next = []; save(); drawVersions(); drawMessages(false);
   return true;
 }
+/** Whether this version is the one being changed by hand: an older one is left as it was. */
+const inHand = (v) => v.id === sitting.id && v === S.project.versions.at(-1);
 function undo() {
-  const v = S.project.versions[S.project.current]; if (!v || working()) return;
-  if (v.id !== sitting.id || !sitting.past.length) return S.project.current > 0 ? (goVersion(S.project.current - 1), toast('Back to version ' + (S.project.current + 1))) : toast('Nothing to undo');
+  if (working()) return;
+  settle(); const v = S.project.versions[S.project.current]; if (!v || working()) return;
+  if (!inHand(v) || !sitting.past.length) return S.project.current > 0 ? (goVersion(S.project.current - 1), toast('Back to version ' + (S.project.current + 1))) : toast('Nothing to undo');
   sitting.next.push(v.html); v.html = sitting.past.pop(); save(); redraw();
 }
 function redo() {
-  const v = S.project.versions[S.project.current]; if (!v || working()) return;
-  if (v.id !== sitting.id || !sitting.next.length) return goVersion(S.project.current + 1);
+  if (working()) return;
+  settle(); const v = S.project.versions[S.project.current]; if (!v || working()) return;
+  if (!inHand(v) || !sitting.next.length) return goVersion(S.project.current + 1);
   sitting.past.push(v.html); v.html = sitting.next.pop(); save(); redraw();
 }
 /** Draw the page again from its source, with the same part still chosen. */
@@ -198,8 +218,8 @@ function applyEdit(f) {
   if (out.error) { toast(out.error, true); return redraw(); }
   if (keep(next)) redraw(out.start);
 }
-const act = (what, more = {}) => { const c = S.chosen; if (!c) return; if (what === 'remove') S.chosen = null; applyEdit((code) => hand[what](code, window.Babel, { start: c.s, section: c.component, ...more })); if (what === 'remove') toast('Removed. ⌘Z brings it back'); };
-const restyle = (style) => { if (S.chosen) { Object.assign(S.chosen.style, style.fontSize ? { fontSize: parseFloat(style.fontSize) } : {}); applyEdit((code) => hand.setStyle(code, window.Babel, { start: S.chosen.s, style })); } };
+const act = (what, more = {}) => { commitTyped(); const c = S.chosen; if (!c) return; if (what === 'remove') S.chosen = null; applyEdit((code) => hand[what](code, window.Babel, { start: c.s, section: c.component, ...more })); if (what === 'remove') toast('Removed. ⌘Z brings it back'); };
+const restyle = (style) => { commitTyped(); if (S.chosen) { Object.assign(S.chosen.style, style.fontSize ? { fontSize: parseFloat(style.fontSize) } : {}); applyEdit((code) => hand.setStyle(code, window.Babel, { start: S.chosen.s, style })); } };
 const hexOf = (css) => { const m = /rgba?\((\d+)[, ]+(\d+)[, ]+(\d+)(?:[,/ ]+([\d.]+))?/.exec(css || ''); return m && m[4] !== '0' ? '#' + [m[1], m[2], m[3]].map((n) => (+n).toString(16).padStart(2, '0')).join('') : '#ffffff'; };
 const NAMES = { h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading', p: 'text', span: 'text', small: 'text', strong: 'text', em: 'text', a: 'link', button: 'button', img: 'picture', li: 'item', ul: 'list', ol: 'list', table: 'table', td: 'cell', th: 'cell', svg: 'drawing', input: 'field', label: 'label' };
 /** Three lines of text, set left, centred or right. */
@@ -213,7 +233,7 @@ function drawHand() {
   const b = (text, title, onclick, more = {}) => h('button', { title, 'aria-label': title, onclick, ...more }, text);
   const tint = (label, key, now) => h('label', { class: 'tint', title: label }, label, h('input', { type: 'color', 'aria-label': label, value: hexOf(now), onchange: (e) => restyle({ [key]: e.target.value }) }));
   const next = { left: 'center', center: 'right', right: 'left', start: 'center', justify: 'left' }[st.textAlign] || 'center';
-  const set = (name, value) => applyEdit((code) => hand.setAttribute(code, window.Babel, { start: c.s, name, value }));
+  const set = (name, value) => { commitTyped(); applyEdit((code) => hand.setAttribute(code, window.Babel, { start: S.chosen.s, name, value })); };
   const [type, tall] = (c.chart || '').split(' ');
   fill(box, h('b', null, say(can.whole || c.component || '') + (can.whole ? '' : c.chart ? ' chart' : ` ${NAMES[c.tag] || ''}`)),
     c.chart && [h('select', { 'aria-label': 'Kind of chart', onchange: (e) => { c.chart = `${e.target.value} ${tall}`; set('type', e.target.value); } }, [['bar', 'Bars'], ['line', 'Line'], ['area', 'Area'], ['donut', 'Donut'], ['pie', 'Pie']].map(([v, t]) => h('option', { value: v, ...(v === type ? { selected: true } : {}) }, t))),
@@ -231,6 +251,7 @@ function drawHand() {
 
 /** Ask for a repair, of one section when the error says which one. */
 function fix() {
+  settle();
   let html = page(), what, name;
   const slip = S.broken && repair(html, window.Babel);
   if (slip) { addVersion(slip.html, 'Put a slip right'); save(); drawAll(); showPage(); if (slip.clean) return; html = page(); }
@@ -273,7 +294,8 @@ function submit(text, { project = S.project, mode = S.mode, target = S.target, f
   const ask = { id: uid(), project, text, mode, target, fresh, plot, web: setting.get('web', false) };
   if (!ask.web && web.links(text).length) toast('Turn on Web to let it read that link.');
   if (project === S.project) { editing(false); S.target = S.plot = null; if ($('ask').value.trim() === text) $('ask').value = ''; grow(); drawChips(); }
-  if (S.job || S.queue.length) { S.queue.push(ask); save(false, project); drawQueue(); return S.job ? undefined : proceed(); }
+  // after a stop the others go on waiting: what is asked now comes first
+  if (S.job) { S.queue.push(ask); save(false, project); return drawQueue(); }
   run(ask);
 }
 /** The next request in line. */
@@ -292,7 +314,7 @@ async function run({ project: p, text, mode, target, fresh, plot, web: online })
   const job = S.job = { project: p, stop: new AbortController(), it, drafts: 0, shownAt: 0 };
   // a section that is gone by now is looked for again
   if (target && !component(page(p), target.name)) target = null;
-  if (working()) { code.lock(true); drawAll(); }
+  if (working()) drawAll();
   save(true, p); busy(true);
   try {
     if (mode === 'ask') await answer(job, me);
@@ -300,12 +322,12 @@ async function run({ project: p, text, mode, target, fresh, plot, web: online })
     else await change(job, me, target);
   } catch (e) { if (e instanceof Stopped) it.note = mode === 'ask' ? 'Stopped.' : 'Stopped. The page is as it was.'; else { it.error = e.message; console.error(e); } }
   const stopped = job.stop.signal.aborted;
-  it.live = false; it.looking = ''; S.job = null; delete p.unfinished; S.held = false;
+  it.live = false; it.looking = ''; S.job = null; delete p.unfinished; S.held = '';
   save(true, p);
   const here = p === S.project;
-  if (here) { code.lock(false); $('said').textContent = it.error || (mode === 'ask' ? 'Answered' : `Version ${p.current + 1} is ready`); drawAll(); if (mode === 'build') { showPage(it.kind !== 'new'); if (it.version && ['part', 'add'].includes(it.kind)) viewer.flash(it.steps[0]); } } else toast(`${p.title || 'The page'} is ${it.error ? 'not finished: ' + it.error : 'ready'}`, !!it.error);
+  if (here) { $('said').textContent = it.error || (mode === 'ask' ? 'Answered' : `Version ${p.current + 1} is ready`); drawAll(); if (mode === 'build') { showPage(it.kind !== 'new'); if (it.version && ['part', 'add'].includes(it.kind)) viewer.flash(it.steps[0]); } } else toast(`${p.title || 'The page'} is ${it.error ? 'not finished: ' + it.error : 'ready'}`, !!it.error);
   // after a stop or a failure the person decides whether the rest still makes sense
-  if (stopped || it.error) S.paused = S.queue.length > 0; else if (S.queue.length) return proceed();
+  if (stopped || it.error) S.paused = S.queue.length > 0; else if (S.queue.length && !S.paused) return proceed();
   busy(false); drawQueue();
 }
 /** What waits for the model, above the composer: to be changed, moved forward or taken out. */
@@ -314,7 +336,7 @@ function drawQueue() {
   box.hidden = !other && !S.queue.length;
   fill(box, other && h('div', { class: 'busy' }, h('span', null, `Writing “${other.title || 'a page'}”`), h('button', { type: 'button', onclick: () => openProject(other) }, 'Show'), h('button', { type: 'button', onclick: () => S.job?.stop.abort() }, 'Stop')),
     S.paused && S.queue.length > 0 && h('div', { class: 'busy' }, h('span', null, 'The next requests are waiting.'), h('button', { type: 'button', class: 'go', onclick: proceed }, 'Go on')),
-    S.queue.map((q, i) => h('div', { class: 'wait' }, h('span', { class: 'num soft' }, i + 1), h('button', { type: 'button', class: 'words', title: 'Change this request', onclick: () => { if (q.project !== S.project) openProject(q.project); drop(q); setMode(q.mode); S.target = q.target; $('ask').value = q.text; grow(); drawChips(); $('ask').focus(); } }, q.project !== S.project && h('b', null, (q.project.title || 'New page') + ': '), q.text),
+    S.queue.map((q, i) => h('div', { class: 'wait' }, h('span', { class: 'num soft' }, i + 1), h('button', { type: 'button', class: 'words', title: 'Change this request', onclick: () => { if (q.project !== S.project) openProject(q.project); drop(q); setMode(q.mode); S.target = q.target; S.plot = q.plot; $('ask').value = q.text; grow(); drawChips(); $('ask').focus(); } }, q.text, q.project !== S.project && h('span', { class: 'soft' }, ', on “' + (q.project.title || 'New page').slice(0, 30) + '”')),
       i > 0 && h('button', { type: 'button', 'aria-label': 'Do this one sooner', title: 'Do this one sooner', onclick: () => { [S.queue[i - 1], S.queue[i]] = [S.queue[i], S.queue[i - 1]]; drawQueue(); } }, '↑'), h('button', { type: 'button', 'aria-label': 'Take it out', title: 'Take it out', onclick: () => drop(q) }, '×'))));
   drawSend();
 }
@@ -419,7 +441,7 @@ async function write(job, me) {
 }
 /** The person's own pictures come first, and count like photos that were looked up. */
 function withOwn(p, extra) {
-  const mine = (p.photos || []).map((x, i) => ({ ...x, n: i + 1 })).filter((x) => x.own);
+  const mine = (p.photos || []).map((x, i) => ({ ...x, n: i + 1 })).filter((x) => x.own && !x.off);
   if (!mine.length) return extra;
   const own = { sources: [], photos: mine };
   return { ...extra, text: [extra.text, web.webPrompt(own)].filter(Boolean).join('\n\n'), lead: extra.lead + web.lead(own), decided: web.decided(own) + extra.decided, photos: [...mine, ...extra.photos] };
@@ -466,11 +488,13 @@ function made(job, html, label) {
   // a slip of one character is put right here: the model would copy it
   const fixed = compile(findScript(html)?.code || '', window.Babel).error && repair(html, window.Babel);
   if (fixed) { html = fixed.html; if (fixed.clean) it.note = [it.note, 'A small slip in the code was put right.'].filter(Boolean).join(' '); }
+  const lost = P.lost(html, full(me || { text: '' }));
+  if (lost.length) it.note = [it.note, `${lost.map((w) => `“${w}”`).join(', ')} from your request ${lost.length > 1 ? 'are' : 'is'} not on the page: the model may have written ${lost.length > 1 ? 'them' : 'it'} differently.`].filter(Boolean).join(' ');
   const odd = P.strange(html, page(p), p.data, full(me || { text: '' }) + ' ' + (job.known || ''));
   if (odd.length) it.note = [it.note, `Not in your data or its totals: ${odd.slice(0, 6).join(', ')}${odd.length > 6 ? ' and more' : ''}. Check ${odd.length > 1 ? 'them' : 'it'} before you share this.`].filter(Boolean).join(' ');
   if (Object.keys(p.data).length && !['new', 'chart'].includes(it.kind) && /chart|graph/i.test(me?.text || '') && P.isLooks(me.text)) it.note = [it.note, 'A chart’s kind, size and colour can be set exactly by hand: press Edit and click the chart.'].filter(Boolean).join(' ');
-  if (it.kind === 'new' && !it.note) it.note = Object.keys(p.data).length ? 'The charts and totals come from your data. Read the sentences around them once: the model wrote those.'
-    : 'Names, addresses, prices and dates you did not give are made up. Press Edit and double-click to type in yours.' + (/<form\b/.test(html) ? ' The form on it sends nothing yet.' : '');
+  if (it.kind === 'new') it.note = [it.note, Object.keys(p.data).length ? 'The charts and totals come from your data. Read the sentences around them once: the model wrote those.'
+    : job.known ? '' : 'Names, addresses, prices and dates you did not give are made up. Press Edit and double-click to type in yours.' + (/<form\b/.test(html) ? ' The form on it sends nothing yet.' : '')].filter(Boolean).join(' ');
   addVersion(html, label, p); it.version = p.versions.at(-1).id;
 }
 
@@ -478,8 +502,11 @@ function made(job, html, label) {
 async function change(job, me, target) {
   const it = job.it, p = job.project, html = page(p), data = p.data, broken = !!compile(findScript(html)?.code || '', window.Babel).error;
   // a chart's colour, size and kind are settings: set them, and the model is not needed
-  const plain = !me.web && hand.chartWish(me.text), at = plain && findScript(html), set = at && hand.setChart(at.code, window.Babel, plain, me.text, target?.s);
+  const plain = !me.web && !me.plot && (!target?.tag || target.chart) && hand.chartWish(me.text, Object.values(data).flatMap((t) => t.columns.map((c) => c.key)).join(' ')), at = plain && findScript(html), set = at && hand.setChart(at.code, window.Babel, plain, me.text, target?.s);
   if (set) { it.kind = 'chart'; return made(job, html.slice(0, at.from) + set.code + html.slice(at.to), me.text); }
+  // so are words that are given exactly: the model would only copy them, and not always right
+  const exact = !me.web && hand.wordsWish(me.text), code1 = exact && findScript(html), said = code1 && hand.setWords(code1.code, window.Babel, exact, target?.s);
+  if (said) { it.kind = 'words'; return made(job, html.slice(0, code1.from) + said.code + html.slice(code1.to), me.text); }
   const extra = await research(job, me), own = /photo|picture|image|logo/i.test(me.text) ? withOwn(p, NOTHING).text : '';
   job.known = extra.text;
   const wish = [extra.text.replace('End the page with a small Sources list that links to the ones used.', 'Name the source under the text, with its link.'), own, full(me)].filter(Boolean).join('\n\n');
@@ -544,7 +571,7 @@ async function answer(job, me) {
   // an answer that ran on ends at its last whole sentence
   if (out.finish === 'length') it.text = it.text.replace(/(?<=[.!?:)])[^.!?]*$/, '');
 }
-function busy(on) { drawSend(); drawVersions(); if (native) tell('busy', { on }); }
+function busy(on) { code.lock(working()); drawSend(); drawVersions(); if (native) tell('busy', { on }); }
 
 // ---------------------------------------------------------------- the conversation
 
@@ -561,7 +588,7 @@ function reply(m) {
       m.think && h('details', { open: m.live && !!m.open }, h('summary', null, 'Its plan'), h('pre', null, m.think)),
       m.live && m.steps.length > 0 && h('ul', { class: 'steps' }, m.steps.filter((s, i, all) => i === all.length - 1 || !/Icon$/.test(s)).map(say).map((s, i, all) => h('li', { class: i === all.length - 1 ? 'now' : '' }, s))),
       !m.live && v >= 0 && m.version && h('div', { class: 'made' },
-        h('span', null, m.kind === 'part' ? `Changed “${say(m.steps[0])}”.` : m.kind === 'add' ? `Added “${say(m.steps[0])}”.` : m.kind === 'chart' ? 'Changed the chart.' : m.kind === 'look' ? 'Changed the styles.' : m.kind === 'whole' ? 'Changed the page.' : `Made a page with ${m.steps.filter((s) => !/Icon$/.test(s)).length} parts.`),
+        h('span', null, m.kind === 'part' ? `Changed “${say(m.steps[0])}”.` : m.kind === 'add' ? `Added “${say(m.steps[0])}”.` : m.kind === 'words' ? 'Changed the words.' : m.kind === 'chart' ? 'Changed the chart.' : m.kind === 'look' ? 'Changed the styles.' : m.kind === 'whole' ? 'Changed the page.' : `Made a page with ${m.steps.filter((s) => !/Icon$/.test(s)).length} parts.`),
         v !== S.project.current ? h('button', { onclick: () => goVersion(v) }, `Show version ${v + 1}`) : [h('span', { class: 'soft' }, `Version ${v + 1}`), v > 0 && m.kind !== 'new' && h('button', { title: `Back to version ${v}. This one is kept`, onclick: () => goVersion(v - 1) }, 'Undo this')]));
   }
   if (m.web) {
@@ -649,7 +676,7 @@ function drawChips() {
   fill($('chips'), S.target && h('span', { class: 'chip target' }, h('span', null, say(S.target.name) + (S.target.text ? `: ${S.target.text.slice(0, 34)}` : '')), h('button', { type: 'button', 'aria-label': 'Change the whole page instead', onclick: () => { S.target = null; if (S.editing) editing(true); drawChips(); } }, '×')),
     S.plot && h('span', { class: 'chip' }, h('span', null, S.plot.words), h('button', { type: 'button', 'aria-label': 'Leave this chart out', onclick: () => { S.plot = null; drawChips(); } }, '×')),
     Object.values(S.project.data).map((t) => h('span', { class: 'chip' }, h('span', null, `${t.file}, ${t.rows.length} rows`), h('button', { type: 'button', 'aria-label': 'Remove ' + t.file, onclick: (e) => removeTable(t, e.currentTarget) }, '×'))),
-    (S.project.photos || []).filter((x) => x.own).map((x) => h('span', { class: 'chip' }, h('img', { src: S.project.images[x.url], alt: '' }), h('span', null, x.title))));
+    (S.project.photos || []).filter((x) => x.own && !x.off).map((x) => h('span', { class: 'chip' }, h('img', { src: S.project.images[x.url], alt: '' }), h('span', null, x.title), h('button', { type: 'button', 'aria-label': 'Do not use ' + x.title, onclick: () => { x.off = true; save(); drawChips(); } }, '×'))));
   drawSend();
 }
 /** A table goes with its rows. When a version shows them, that is said first. */
@@ -734,7 +761,7 @@ let root;
 
 // ---------------------------------------------------------------- code tab
 
-code.changed((d) => { $('code-run').hidden = $('code-revert').hidden = !d; $('code-note').textContent = d ? 'Not in the preview yet' : working() ? 'Being written now' : page() ? '' : 'The source appears here when there is a page.'; });
+code.changed((d) => { if (d && S.editing) editing(false); $('code-run').hidden = $('code-revert').hidden = !d; $('code-note').textContent = d ? 'Not in the preview yet' : working() ? 'Being written now' : page() ? '' : 'The source appears here when there is a page.'; });
 function runCode() {
   if (working()) return toast('Wait until the model has finished with this page.');
   const html = code.value(); if (html === page()) return;
@@ -748,6 +775,7 @@ function download(name, text) { const a = h('a', { download: name, href: URL.cre
 async function copy(text, said) { try { if (native) await tell('copy', { text }); else await navigator.clipboard.writeText(text); toast(said); } catch { toast('Copying was not allowed.', true); } }
 async function doExport(kind) {
   closePops();
+  settle();
   if (!page()) return toast('There is no page yet.');
   const src = viewer.plain(page(), S.project);
   if (kind === 'copy') return copy(src, 'Source copied');
@@ -821,7 +849,7 @@ function settings() {
 // ---------------------------------------------------------------- wiring
 
 function drawTitle() { $('project-name').textContent = S.project.title || 'New page'; if (native) tell('title', { name: S.project.title }); else document.title = (S.project.title ? S.project.title + ' – ' : '') + 'Web Coder Studio'; }
-function drawAll() { drawTitle(); drawMessages(); drawChips(); drawVersions(); drawProblems(); drawData(); drawQueue(); }
+function drawAll() { code.lock(working()); drawTitle(); drawMessages(); drawChips(); drawVersions(); drawProblems(); drawData(); drawQueue(); }
 function setTab(t) {
   S.tab = t;
   for (const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-selected', b.dataset.tab === t);
@@ -854,7 +882,7 @@ $('file').addEventListener('change', (e) => { attach([...e.target.files]); e.tar
 $('older').addEventListener('click', () => goVersion(S.project.current - 1));
 $('newer').addEventListener('click', () => goVersion(S.project.current + 1));
 $('pick').addEventListener('click', () => editing(!S.editing));
-$('picture').addEventListener('change', async (e) => { const f = e.target.files[0], c = S.chosen; e.target.value = ''; const name = f && await addPicture(f, false); if (name && c) applyEdit((code) => hand.setAttribute(code, window.Babel, { start: c.s, name: 'src', value: name })); });
+$('picture').addEventListener('change', async (e) => { const f = e.target.files[0], c = S.chosen; e.target.value = ''; const name = f && await addPicture(f, false); if (name && c) applyEdit((code) => hand.setPicture(code, window.Babel, { start: c.s, was: Object.entries(S.project.images).find(([, u]) => u === c.src)?.[0] || c.src, now: name, nth: c.nth, of: c.of })); });
 $('zoom-in').addEventListener('click', viewer.zoomIn); $('zoom-out').addEventListener('click', viewer.zoomOut); $('zoom-now').addEventListener('click', viewer.zoomFit);
 $('reload').addEventListener('click', () => { if (!working()) { settle(); redraw(); } });
 $('present').addEventListener('click', viewer.present);
@@ -906,8 +934,8 @@ if (native) { viewer.runsInApp(); setEngine(await tell('engine')); } else {
   const check = async () => { const s = await health(); if (s !== engine.phase) { engine.phase = s; drawEngine(); } setTimeout(check, s === 'ready' ? 15000 : 1500); };
   check();
 }
-S.held = setting.get('showing', '') === S.project.id;
+S.held = setting.get('showing', '');
 drawAll(); showPage(false); setMode('build'); drawEngine();
 addEventListener('pagehide', flush); addEventListener('pageshow', () => { closing = false; });
-if (!native) addEventListener('beforeunload', (e) => { if (S.job) e.preventDefault(); });
+if (!native) addEventListener('beforeunload', (e) => { if (S.job) e.preventDefault(); else if (typed || code.dirty() || saving.size) { flush(); closing = false; } });       // a browser needs the time between the two to write
 $('ask').focus();

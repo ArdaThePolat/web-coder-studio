@@ -28,7 +28,7 @@ export function show(html, project, { quiet = false, keep = true } = {}) {
   out.html = embed(out.html, project);
   if (loading) drop(loading);
   const name = 'page' + ++seq;
-  const url = URL.createObjectURL(new Blob([out.html], { type: 'text/html' }));
+  const url = URL.createObjectURL(new Blob([out.html], { type: 'text/html;charset=utf-8' }));
   const el = h('iframe', { name, title: 'Page preview', sandbox: 'allow-scripts allow-forms allow-modals allow-popups allow-downloads allow-pointer-lock', allow: 'fullscreen', class: 'next' });
   loading = { el, url, name, quiet, y: keep ? scroll : 0 };
   const mine = loading;

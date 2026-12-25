@@ -31,24 +31,26 @@ export const CHARTS = `A React component for charts, DataChart, is already loade
 <DataChart type="bar" data={rows} x="month" y="sales" />
 type: bar, line, area, pie, donut, scatter or radar. data: an array of objects. x: the label key. y: a number key, or several as {["sales", "returns"]}. Optional: stacked, horizontal, height={320}, prefix="$", suffix="%", colors={["#0f766e", "#d97706"]}, agg="sum" or "mean" or "count" to combine rows that share the same x.`;
 
-const pascal = (k) => { const w = plainLetters(String(k)).replace(/[^\w ]|_/g, ' ').trim().split(/\s+/).map((x) => (x[0] || '').toUpperCase() + x.slice(1)).join(''); return /^[A-Z]/.test(w) ? w : 'Value' + w; };
+// old: how names were made before letters lost only their marks. Pages saved then still use them
+const pascal = (k, old) => { const w = (old ? String(k).normalize('NFKD') : plainLetters(String(k))).replace(/[^\w ]|_/g, ' ').trim().split(/\s+/).map((x) => (x[0] || '').toUpperCase() + x.slice(1)).join(''); return /^[A-Z]/.test(w) ? w : 'Value' + w; };
 /** The working parts for a table: charts, totals and filters as components without props, ready to place. */
 export function parts(t) {
   // t.own: what tells this table's parts from another's, settled once when it is attached: name() below
   const { measure, measures, time, groups } = shape(t), own = t.own ?? '', rows = `${t.name}Rows`, q = (v) => `{${JSON.stringify(v)}}`;
-  const M = measure ? pascal(measure) : 'Rows', count = measure ? '' : ' agg="count"';
-  const chart = (key, type, what) => ({ columns: [key, measure].filter(Boolean), name: `${own}${M}By${pascal(key)}`, what, jsx: `<DataChart type="${type}" data={useRows(${rows})} x=${q(key)} y=${q(measure || key)}${count} height={300} />` });
+  const M = measure ? pascal(measure, t.old) : 'Rows', count = measure ? '' : ' agg="count"';
+  const chart = (key, type, what) => ({ columns: [key, measure].filter(Boolean), name: `${own}${M}By${pascal(key, t.old)}`, what, jsx: `<DataChart type="${type}" data={useRows(${rows})} x=${q(key)} y=${q(measure || key)}${count} height={300} />` });
   return [
-    ...(measures.length ? measures : [null]).slice(0, 3).map((k) => ({ columns: [k, time].filter(Boolean), name: `${own}Total${k ? pascal(k) : 'Rows'}`, what: `a figure with its label${time ? ' and how the latest ' + time + ' compares' : ''}`, jsx: `<DataTotal rows={${rows}}${k ? ` y=${q(k)}` : ''}${time ? ` time=${q(time)}` : ''} />` })),
+    ...(measures.length ? measures : [null]).slice(0, 3).map((k) => ({ columns: [k, time].filter(Boolean), name: `${own}Total${k ? pascal(k, t.old) : 'Rows'}`, what: `a figure with its label${time ? ' and how the latest ' + time + ' compares' : ''}`, jsx: `<DataTotal rows={${rows}}${k ? ` y=${q(k)}` : ''}${time ? ` time=${q(time)}` : ''} />` })),
     time && chart(time, 'line', `a line chart of ${measure || 'rows'} over time`), ...groups.map((g) => chart(g, 'bar', `a bar chart of ${measure || 'rows'} by ${g}`)),
-    ...groups.map((g) => ({ columns: [g], name: `${own}${pascal(g)}Filter`, what: `buttons that filter the charts and totals below by ${g}; place it above them`, jsx: `<DataFilter by=${q(g)} rows={${rows}} />` })),
+    ...groups.map((g) => ({ columns: [g], name: `${own}${pascal(g, t.old)}Filter`, what: `buttons that filter the charts and totals below by ${g}; place it above them`, jsx: `<DataFilter by=${q(g)} rows={${rows}} />` })),
   ].filter(Boolean).map((p, i, all) => {      // headings in other scripts can come down to the same name
     const same = all.slice(0, i).filter((o) => o.name === p.name).length; return same ? { ...p, name: p.name + (same + 1) } : p;
   });
 }
 /** Give every table its prefix: none for the first, its name for the others. A prefix never changes, so pages keep working. saved: from before prefixes were kept, when two tables both had one. */
 export function name(tables, saved) {
-  for (const t of tables) if (t.own === undefined) t.own = (saved && tables.length > 1) || tables.some((o) => o !== t && o.own === '') ? pascal(t.name) : '';
+  const old = saved && tables.every((t) => t.own === undefined);
+  for (const t of tables) if (t.own === undefined) { if (old) t.old = true; t.own = (old && tables.length > 1) || tables.some((o) => o !== t && o.own === '') ? pascal(t.name, t.old) : ''; }
   return tables;
 }
 /** The same parts as a script for the page: { names, code }. */
@@ -264,28 +266,27 @@ export function onlyNew(html, rules, change) {
 /** A section as it is seen: without what only shows in the code. A change of nothing else is no change. */
 export const seen = (jsx) => jsx.replace(/\{\/\*[\s\S]*?\*\/\}|\/\*[\s\S]*?\*\/|(?<![:"'])\/\/[^\n]*/g, '').replace(/\s(?:aria-[\w-]+|role|title|alt|id|key|data-[\w-]+)=(?:"[^"]*"|'[^']*'|\{[^{}]*\})/g, '').replace(/[\s;]/g, '');
 
-const near = (a, b) => {       // at most one letter other, more or less
-  if (Math.abs(a.length - b.length) > 1) return false;
-  let i = 0; while (i < a.length && a[i] === b[i]) i++;
-  let j = 0; while (j < Math.min(a.length, b.length) - i && a.at(-1 - j) === b.at(-1 - j)) j++;
-  return Math.max(a.length, b.length) - i - j <= 1;
-};
 /** Words of the request with letters English does not have, put right where the model misspelled them: Kadıkōy → Kadıköy. */
 export function spell(html, request, before = '') {
-  const words = (t) => new Set(t.match(/\p{L}[\p{L}\p{M}]{3,}/gu) || []), plain = (w) => plainLetters(w).toLowerCase(), foreign = (w) => /[^\x00-\x7f]/.test(w);
-  const asked = words(request), had = words(before);
+  const WORD = /\p{L}[\p{L}\p{M}]{3,}/gu, words = (t) => new Set(t.match(WORD) || []), plain = (w) => plainLetters(w).toLowerCase(), foreign = (w) => /[^\x00-\x7f]/.test(w);
+  const asked = words(request), had = words(before), next = (t, w) => [...t.matchAll(new RegExp(`(?:([\\p{L}\\p{M}]{3,})\\s+)?(?<![\\p{L}\\p{M}])${w}(?![\\p{L}\\p{M}])(?:\\s+([\\p{L}\\p{M}]{3,}))?`, 'gu'))].flatMap((m) => [m[1], m[2]]).filter(Boolean).map(plain);
+  const oneOff = (a, b) => a.length === b.length && [...a].filter((c, i) => c !== b[i]).length === 1;
   for (const w of asked) {
     if (!foreign(w)) continue;
-    const missing = !words(html).has(w);
+    const missing = !words(html).has(w), beside = next(request, w);
     for (const x of words(html)) {
       if (asked.has(x) || x[0] !== w[0]) continue;
-      // the same letters with other marks, or a new word a letter off when the word itself is nowhere
-      const wrong = plain(x) === plain(w) ? foreign(x) || (missing && !had.has(x)) : missing && !had.has(x) && near(plain(x), plain(w));
-      if (wrong) html = html.replace(new RegExp(`(?<![\\p{L}\\p{M}])${x}(?![\\p{L}\\p{M}])`, 'gu'), w);
+      // the same letters with other marks; or one other letter, beside the same word as in the request
+      const wrong = plain(x) === plain(w) ? foreign(x) || (missing && !had.has(x)) : missing && !had.has(x) && oneOff(plain(x), plain(w)) && next(html, x).some((n) => beside.includes(n));
+      // addresses and file names stay as they are
+      if (wrong) html = html.replace(new RegExp(`(?<![\\p{L}\\p{M}\\d/@._%=-])${x}(?![\\p{L}\\p{M}\\d/@_%-]|\\.\\w)`, 'gu'), w);
     }
   }
   return html;
 }
+
+/** Names of the request, by their letters, that are nowhere on the page: a small model does not know how to spell them. */
+export const lost = (html, request) => [...new Set(request.match(/\p{Lu}[\p{L}\p{M}]{3,}/gu) || [])].filter((w) => /[^\x00-\x7f]/.test(w) && !html.toLowerCase().includes(w.toLowerCase())).slice(0, 3);
 
 /** Put a changed component back. Null when the reply does not hold it. */
 export function applyPart(html, name, jsx, rules = '') {

@@ -23,7 +23,7 @@ export function parseTable(text, file = 'data.csv') {
   if (rows.length * Object.keys(rows[0]).length > MOST) throw new Error(`it has ${rows.length.toLocaleString('en-US')} rows of ${Object.keys(rows[0]).length} columns, more than a page can carry. Attach a smaller extract`);
   return { name, file, rows, columns: describe(rows), ...(left ? { left: `Its last line, “${left}”, was left out` } : {}) };
 }
-const TOTAL = /^(?:(?:grand |sub ?)?totals?|(?:genel )?toplam|gesamt|summe|total g[eé]n[eé]ral|totale|итого)\b\s*:?$/i;
+const TOTAL = /^(?:(?:grand |sub ?)?totals?|(?:genel )?toplam|gesamt|summe|total g[eé]n[eé]ral|totale|итого)\s*:?$/i;
 
 /** Letters without their marks: Satış → Satis. */
 export const plainLetters = (s) => s.replace(/ı/g, 'i').replace(/ß/g, 'ss').replace(/[øØ]/g, 'o').replace(/[łŁ]/g, 'l').normalize('NFKD').replace(/\p{M}/gu, '');
@@ -52,7 +52,7 @@ function fromDelimited(text) {
   let full = cells.filter((r) => r.some((x) => x.trim() !== ''));
   if (full.length < 2) return [[], ''];
   // lines above the headings, such as the name of a report, are not the headings
-  const filled = (r) => r.filter((x) => x.trim() !== '').length, wide = Math.max(...full.slice(0, 20).map(filled)), top = full.findIndex((r) => filled(r) > wide / 2);
+  const filled = (r) => r.filter((x) => x.trim() !== '').length, wide = Math.max(...full.slice(0, 20).map(filled)), top = full.findIndex((r) => filled(r) > 1);
   if (wide > 2 && top > 0) full = full.slice(top);
   // columns that are empty all the way down come from separators at the ends of the lines
   const used = full[0].map((_, i) => full.some((r) => (r[i] ?? '').trim() !== ''));
@@ -62,18 +62,20 @@ function fromDelimited(text) {
   const body = full.slice(1), last = body.length > 2 ? body.at(-1).map((x) => x.trim()).find(Boolean) : '', left = TOTAL.test(last) ? last : '';
   // a last line of totals would count everything twice
   if (left) body.pop();
-  const read = head.map((_, i) => reader(body.map((r) => (r[i] ?? '').trim()), sep));
+  // one figure like 12.5 or 0.875, and none like 12,5, says that the dot is for decimals in this file
+  const all = body.flat().map((x) => x.trim()), dot = all.some((x) => /^-?(?:0\.\d+|\d+\.(?:\d{1,2}|\d{4,}))$/.test(x)) && !all.some((x) => /^-?[\d.]+,\d+$/.test(x));
+  const read = head.map((_, i) => reader(body.map((r) => (r[i] ?? '').trim()), sep, dot));
   return [body.map((r) => Object.fromEntries(head.map((k, i) => [k, read[i]((r[i] ?? '').trim())]))), left];
 }
 
 /** How one column's text becomes values: numbers only when every filled cell is one. */
-function reader(cells, sep) {
+function reader(cells, sep, dot) {
   const filled = cells.filter((c) => c && !/^(n\/?a|null|-|–)$/i.test(c));
   const bare = filled.map((c) => c.replace(/^[($€£₺¥\s-]+|[)%€£₺¥\s]+$/g, ''));
   const day = asDate(filled); if (day) return (c) => (c ? day(c) : c);
   const plain = bare.every((c) => /^(?=\.?\d)(0|[1-9]\d*)?(\.\d+)?(e[+-]?\d+)?$/i.test(c));
   // 1.234 in a file with semicolons is one thousand two hundred and thirty-four
-  const dots = sep === ';' && bare.some((c) => c.includes('.')) && bare.every((c) => /^\d{1,3}(\.\d{3})+$/.test(c) || /^\d{1,3}$/.test(c));
+  const dots = sep === ';' && !dot && bare.some((c) => c.includes('.')) && bare.every((c) => /^\d{1,3}(\.\d{3})+$/.test(c) || /^\d{1,3}$/.test(c));
   const commaGroups = bare.every((c) => /^\d{1,3}(,\d{3})*(\.\d+)?$/.test(c) || /^\d+(\.\d+)?$/.test(c)) && !bare.some((c) => /^0\d/.test(c));
   const commaDecimal = bare.every((c) => /^\d{1,3}(\.\d{3})*(,\d+)?$/.test(c) || /^\d+(,\d+)?$/.test(c)) && !bare.some((c) => /^0\d/.test(c));
   if (!filled.length || !(plain || commaGroups || commaDecimal)) return (c) => c;

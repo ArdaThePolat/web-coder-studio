@@ -85,6 +85,15 @@ export function setAttribute(code, Babel, { start, name, value }) {
   return attr ? put(code, attr.start, attr.end, text) : put(code, open.name.end, open.name.end, ' ' + text);
 }
 
+/** Another picture. One of several drawn by the same line is changed in the list they come from. */
+export function setPicture(code, Babel, { start, was, now, nth = 0, of = 1 }) {
+  if (of < 2) return setAttribute(code, Babel, { start, name: 'src', value: now });
+  const from = read(code, Babel).strings.filter(({ node, parent }) => node.value === was && parent.type !== 'JSXAttribute');
+  if (from.length !== 1 && from.length !== of) return NO('These pictures come from one line of the code. Change them in the Code tab.');
+  const { node } = from[Math.min(nth, from.length - 1)];
+  return put(code, node.start, node.end, asString(now, code.slice(node.start)));
+}
+
 /** The element to move or remove: the one clicked, or the place its section is used when it is that section's outermost one. */
 function piece(all, start, section) {
   const el = at(all, start);
@@ -133,17 +142,24 @@ export function about(code, Babel, start, section) {
 }
 
 const COLOURS = { green: '#0f8a4b', blue: '#257de0', red: '#d6392f', orange: '#e8701a', purple: '#6a4ce2', violet: '#6a4ce2', teal: '#0f8b8d', turquoise: '#12a3a3', pink: '#d9488f', yellow: '#d9a300', gold: '#b8860b', brown: '#8a5a33', navy: '#1f3a68', black: '#222222', 'gr[ae]y': '#6b7280' };
-/** A request about nothing but a chart's colour, size or kind: { colors, by, type }. Null for any other. */
-export function chartWish(text) {
-  if (!/\b(?:chart|graph|bars?|line|donut|pie)\b/i.test(text) || text.length > 140 || /\b(?:add|insert|remove|delete|heading|title|text|words?|section|table|background|label|axis|legend|every|all|page|filter|total|move)\b|["“']/i.test(text)) return null;
-  const wish = {}, hex = /#[\da-f]{6}\b/i.exec(text)?.[0];
-  for (const m of text.matchAll(new RegExp(`\\b(${Object.keys(COLOURS).join('|')})\\b`, 'gi'))) {
-    if (/(?:\bnot?|n't|\blike|\bof|\bfrom|\bthan|\bhate)\s+(?:\w+\s+)?$/i.test(text.slice(0, m.index))) continue;       // "no blue", "instead of blue"
-    wish.colors ??= Object.entries(COLOURS).find(([k]) => new RegExp(`^${k}$`, 'i').test(m[1]))[1];
-  }
+const PLAIN = /^(?:please|pls|plz|can|could|you|make|change|turn|set|switch|give|the|this|that|it|its|i|we|want|would|like|need|charts?|graphs?|by|of|for|a|an|and|but|to|into|as|in|is|looks?|so|too|more|much|bit|little|very|even|colou?r(?:ed)?|kind|type|size|big(?:ger)?|larger?|tall(?:er)?|high(?:er)?|small(?:er)?|short(?:er)?|low(?:er)?|not?|don|dont|t|do|instead|from|than|hate|bars?|lines?|area|donut|doughnut|pie)$/i;
+/**
+ * A request about nothing but a chart's colour, size or kind: { colors, by, type }. Null for any
+ * other: every word has to be a plain one, a colour, or from `names`, the headings of the data.
+ */
+export function chartWish(text, names = '') {
+  const words = (t) => t.toLowerCase().match(/[\p{L}\d]+/gu) || [], own = new Set(words(names)), hex = /#[\da-f]{6}\b/i.exec(text)?.[0];
+  const colour = (w) => Object.entries(COLOURS).find(([k]) => new RegExp(`^${k}$`, 'i').test(w))?.[1];
+  if (!/\b(?:charts?|graphs?|bars|donut|doughnut|pie)\b/i.test(text) || !words(text.replace(hex || '\u0000', '')).every((w) => PLAIN.test(w) || colour(w) || own.has(w))) return null;
+  const wish = {}, no = "(?:\\bno|\\bnot|n't|\\bdont|\\bhate|\\blike|\\bof|\\bfrom|\\bthan)\\s+(?:\\w+\\s+)?$";
+  for (const m of text.matchAll(/\p{L}+/gu)) if (colour(m[0]) && !new RegExp(no, 'i').test(text.slice(0, m.index))) wish.colors ??= colour(m[0]);
   if (hex) wish.colors = hex;
-  if (/\b(?:big(?:ger)?|larger?|taller|higher)\b/i.test(text)) wish.by = 120; else if (/\b(?:small(?:er)?|shorter|lower)\b/i.test(text)) wish.by = -80;
-  const kind = /\b(?:to|into|as|a|an)\s+(?:a\s+|an\s+)?(bar|line|area|donut|pie)\b/i.exec(text); if (kind) wish.type = kind[1].toLowerCase();
+  // "too big" asks for smaller
+  const t = text.replace(/\b(?:too|not (?:so |too |that )?)\s*(?:big|large|tall|high)\b/gi, 'smaller').replace(/\b(?:too|not (?:so |too |that )?)\s*(?:small|short|low)\b/gi, 'bigger');
+  const up = /\b(?:big(?:ger)?|larger?|tall(?:er)?|high(?:er)?)\b/i.test(t), down = /\b(?:small(?:er)?|short(?:er)?|low(?:er)?)\b/i.test(t);
+  if (up && down) return null;
+  if (up) wish.by = 120; else if (down) wish.by = -80;
+  const kind = /\b(?:to|into|as|a|an)\s+(?:a\s+|an\s+)?(bar|line|area|donut|doughnut|pie)s?\b/i.exec(text); if (kind) wish.type = kind[1].toLowerCase().replace('doughnut', 'donut');
   return Object.keys(wish).length ? wish : null;
 }
 /** Grant it: on the chart at `start`, the one the words name, or the only one. Null when it is not clear which. */
@@ -157,4 +173,19 @@ export function setChart(code, Babel, wish, text, start) {
   // the element stays where it is: attributes go in after its name
   for (const [name, value] of Object.entries(set)) code = setAttribute(code, Babel, { start: one.start, name, value }).code;
   return { code };
+}
+
+/** The words of a request that says exactly what a heading, or the chosen part, should read: { what, words }. Null for any other. */
+export function wordsWish(text) {
+  const m = /^\s*(?:please\s+)?(?:change|make|set|rewrite|replace|let)\s+(?:the\s+)?(?:(this|it|that|text|words|button|link)|(?:main\s+)?(headline|heading|title)(?:\s+(?:of|on|at)\s+the\s+(?:page|top|top of the page|hero))?)\s*(?:text\s*)?(?:to\s+(?:say|read)|to|say|read|with)\s*(?::\s*(["“'‘]?)([^\n]+?)|(["“'‘])([^\n]+?))["”'’]?\s*$/i.exec(text);
+  const words = (m?.[4] || m?.[6] || '').trim();
+  return words && words.length < 200 && !/["“”]/.test(words) ? { what: m[1] ? 'chosen' : 'heading', words } : null;
+}
+/** Put them there: in the chosen element, or the page's only h1. Null when that is not simply words. */
+export function setWords(code, Babel, { what, words }, start) {
+  const all = read(code, Babel), tag = (e) => e.node.openingElement.name.name, h1 = all.elements.filter((e) => tag(e) === 'h1');
+  const picked = start === undefined ? null : at(all, start), el = what === 'chosen' ? picked : picked && /^h[1-6]$/.test(tag(picked)) ? picked : h1.length === 1 ? h1[0] : null;
+  if (!el?.node.closingElement) return null;
+  const only = (n) => n.type === 'JSXText' || (n.type === 'JSXElement' && /^(?:em|strong|span|b|i|br|mark|u)$/.test(n.openingElement.name.name) && n.children.every(only)) || (n.type === 'JSXExpressionContainer' && n.expression.type === 'StringLiteral');
+  return el.node.children.length && el.node.children.every(only) ? put(code, el.node.openingElement.end, el.node.closingElement.start, asJsx(words)) : null;
 }

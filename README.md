@@ -55,7 +55,8 @@ appears in the viewer as soon as it is finished. *Compact pages* in
 Settings asks for a smaller page, which the model does not always give.
 
 You need not wait for it. Type the next request and it **queues**; open or start another page and the
-first one goes on being written. Stopping, or an error, pauses the queue until you say *Go on*.
+first one goes on being written. Stopping, or an error, pauses the queue until you say *Go on*;
+what you ask meanwhile comes first.
 
 ### Changing it yourself
 
@@ -126,8 +127,8 @@ badly:
 Still read the text: the figures are given, the sentences around them are the model's. Figures in it
 that are neither in your data nor worked out from it are named under the reply.
 
-An exported page carries the rows its charts use, and only those columns: whoever gets the file can
-read them.
+An exported page carries the columns its charts and totals use, for every row, and all of a table that
+its own code reads: whoever gets the file can read them.
 
 Charts are drawn by one component, [`<DataChart>`](web/js/charts.js): bars, lines, areas, pies,
 donuts, scatter and radar, with tooltips, colours chosen to stay apart for colour-blind readers, and
@@ -159,7 +160,8 @@ before you share a page.**
 - What does use the network: the model download; the Web switch; and a generated page itself, when it
   shows photos or fonts from the web.
 - A generated page runs in a sandboxed frame. It cannot reach the studio, your files or the model,
-  cannot connect anywhere, and opens a link only when you click it. It does load pictures, styles and
+  cannot fetch or send anything, and opens a link only when you click it. (In a plain browser, without
+  the Mac app, it could still move itself to another address.) It does load pictures, styles and
   the usual script libraries from the web, and the address of a picture could carry a little of what the
   page shows. A page you *export* has none of these limits.
 - The app's model server listens on this computer only and takes a key that changes at every start.
