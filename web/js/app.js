@@ -659,7 +659,7 @@ async function changePart(job, me, target, wish) {
       if (old.length && one) fresh = P.firmly(fresh); else if (old.length && alike(mark)) code = hand.setStyle(code, Babel, { start, style: Object.fromEntries(old.map((k) => [k, null])) }).code || code;
       const c = one ? hand.markOne(code, Babel, { start, nth: target.nth, of: n, name: cls }) : hand.addClass(code, Babel, { start, name: cls }); if (c.error) continue; code = c.code; at = c.start;
     }
-    const next = fresh ? P.addCss(back(code), P.onlyFor(`.${cls}`, fresh), me.text.replace(/\*\//g, '').slice(0, 80)) : back(code);
+    const next = fresh ? P.addCss(back(code), P.onlyFor(one ? `.${cls}.${cls}-one` : `.${cls}`, fresh), me.text.replace(/\*\//g, '').slice(0, 80)) : back(code);
     if (next === html || compile(findScript(next).code, Babel).error) continue;
     return put(next, at);
   }

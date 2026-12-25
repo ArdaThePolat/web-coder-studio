@@ -81,9 +81,12 @@ Press **Edit** (⇧⌘P). This part does not use the model, so it is immediate:
 - **Click a part in Edit and write into the panel beside it** (or just start typing): "change the colour
   of this to dark green", "do this like the big heading at the top". 5 to 20 seconds. The model gets
   that part and gives back that part, and the studio replaces nothing else, so the rest of the page
-  stays as it is, letter by letter. When a part is one of several alike, you choose between this one
-  and all of them. If the part alone is not enough, its section is changed, and the reply says so.
-- **Go on while it works:** choose the next part and ask about that too; it waits for its turn.
+  stays as it is. When a part is one of several alike, such as a card, the panel lets you choose
+  between this one and all of them; where the page draws them in a way that does not allow it, it says
+  that they change together. When the part alone is not enough, nothing is changed, and you can let the
+  model change the whole section instead.
+- **Go on while it works:** choose the next part and ask about that too; it waits for its turn, and
+  finds its part again when the page has changed meanwhile.
 - **Describe a change** without choosing a part. The studio works out which section it is about, or
   adds a new one, and lights up what changed. Only when nothing smaller will do is the whole page
   written again (one to two minutes).

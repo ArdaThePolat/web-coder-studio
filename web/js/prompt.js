@@ -243,7 +243,10 @@ export function onlyFor(own, rules) {
     // .hero .title → the title itself inside a hero, the hero itself, or either inside the element
     // h1 + p with the h1 chosen would be the paragraph after it: from the marked place on, only downwards
     const at = parts.map((p, i) => (/^\s*[>+~]?\s*$/.test(p) || parts.slice(i).some((x) => /^\s*[+~]\s*$/.test(x)) ? -1 : i)).filter((i) => i >= 0);
-    return [...at.map((i) => parts.map((p, j) => (j === i ? p.replace(/^((?:[\w-]+|\*)?(?:[.#][\w-]+|\[[^\]]*\])*)/, `$1${own}`) : p)).join('')), `${own} ${sel}`];
+    const mark = (p) => p.replace(/^((?:[\w-]+|\*)?(?:[.#][\w-]+|\[[^\]]*\])*)/, `$1${own}`), last = parts.at(-1);
+    // the model may name a place around it that it is not in: the element is known without
+    const bare = parts.length > 1 && !/[+~:]/.test(parts.slice(0, -1).join('')) ? [mark(last)] : [];
+    return [...bare, ...at.map((i) => parts.map((p, j) => (j === i ? mark(p) : p)).join('')), `${own} ${sel}`];
   };
   // an animation gets a name of its own, or it would be another one for the rest of the page
   const list = rulesOf(rules).filter((r) => !r.sel.startsWith('@') || /^@(?:-webkit-)?keyframes\b/.test(r.sel)), names = list.map((r) => /^@\S+\s+([\w-]+)/.exec(r.sel)?.[1]).filter(Boolean), tail = own.replace(/\W+/g, '-');

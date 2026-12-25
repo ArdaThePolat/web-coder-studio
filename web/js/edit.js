@@ -128,47 +128,75 @@ const span = (code, n) => { const m = /\n[ \t]*$/.exec(code.slice(0, n.start)); 
 const steady = (b) => b.constant && b.referencePaths.every(({ parent, node, parentPath }) => (parent.type === 'MemberExpression' && parent.object === node
   ? !parent.computed && /^(?:map|filter|slice|concat|length|find|some|every|reduce|forEach|flatMap|includes|join)$/.test(parent.property.name)
   : !(parent.type === 'VariableDeclarator' && parent.id.type !== 'Identifier') && !parentPath.isAssignmentExpression()));
+/** How an element gets at its entry: by a name ({ ref: "item" }), or by what is taken out of it ({ object } or { pair }, the pattern). */
+const reach = (param) => (param?.type === 'Identifier' ? { ref: param.name } : param?.type === 'ObjectPattern' ? { object: param } : param?.type === 'ArrayPattern' ? { pair: param } : null);
 /**
  * The list an element belongs to, when the page draws it from an array written in the code:
- * list.map((x) => <li>…</li>). `of` is how many the page shows: with another number something was
- * filtered, and which entry is which cannot be told. { list, param, own }: own when the element is
- * the whole of what an entry draws.
+ * list.map((x) => <li>…</li>), or list.map((x) => <Card item={x} />) with the element inside of Card.
+ * `of` is how many the page shows: with another number something was filtered, and which entry is
+ * which cannot be told. { list, how, own }: own when the element is the whole of what an entry draws.
  */
-function around(el, of) {
+function around(all, el, of) {
   if (!el || of < 2) return null;
-  const up = el.up, at = up.findIndex((n) => /Function/.test(n.type)), f = up[at], call = up[at + 1];
-  if (f?.type !== 'ArrowFunctionExpression' || call?.type !== 'CallExpression' || call.arguments[0] !== f || call.callee.property?.name !== 'map') return null;
-  let list = call.callee.object;
-  if (list.type === 'Identifier') { const b = el.path.scope.getBinding(list.name); list = b && steady(b) && b.path.node.id?.type === 'Identifier' ? b.path.node.init : null; }
-  if (list?.type !== 'ArrayExpression' || list.elements.length !== of || !list.elements.every((e) => e && e.type !== 'SpreadElement')) return null;
-  return { list: list.elements, param: f.params[0], own: up[0] === f || (up[0].type === 'ReturnStatement' && up[2] === f) };
+  const up = el.up, at = up.findIndex((n) => /Function/.test(n.type)), f = up[at], call = up[at + 1], own = up[0] === f || (up[0].type === 'ReturnStatement' && up[2] === f);
+  if (f?.type === 'ArrowFunctionExpression' && call?.type === 'CallExpression' && call.arguments[0] === f && call.callee.property?.name === 'map') {
+    let list = call.callee.object;
+    if (list.type === 'Identifier') { const b = el.path.scope.getBinding(list.name); list = b && steady(b) && b.path.node.id?.type === 'Identifier' ? b.path.node.init : null; }
+    if (list?.type !== 'ArrayExpression' || list.elements.length !== of || !list.elements.every((e) => e && e.type !== 'SpreadElement')) return null;
+    return { list: list.elements, how: reach(f.params[0]), own };
+  }
+  // a component that is used once, for the entries of a list
+  const name = f?.id?.name ?? (call?.type === 'VariableDeclarator' ? call.id.name : ''), uses = /^[A-Z]/.test(name || '') ? all.elements.filter(({ node }) => node.openingElement.name.name === name) : [];
+  const from = uses.length === 1 ? around(all, uses[0], of) : null; if (!from?.own) return null;
+  const given = uses[0].node.openingElement.attributes, param = f.params[0], ref = from.how?.ref;
+  const passes = (e) => ref && e?.type === 'Identifier' && e.name === ref;
+  let how = null;
+  if (given.some((a) => a.type === 'JSXSpreadAttribute' && passes(a.argument))) how = param?.type === 'Identifier' ? { ref: param.name } : param?.type === 'ObjectPattern' ? { object: param } : null;
+  else {
+    const prop = given.find((a) => a.type === 'JSXAttribute' && passes(a.value?.expression))?.name.name;
+    if (prop && param?.type === 'Identifier') how = { ref: `${param.name}.${prop}` };
+    else if (prop && param?.type === 'ObjectPattern') { const p = param.properties.find((x) => x.key?.name === prop); if (p) how = p.value.type === 'Identifier' ? { ref: p.value.name } : p.value.type === 'ObjectPattern' ? { object: p.value } : null; }
+  }
+  return { list: from.list, how, own };
 }
-const entries = (el, of) => { const a = around(el, of); return a?.own ? a.list : null; };
+const entries = (all, el, of) => { const a = around(all, el, of); return a?.own ? a.list : null; };
+/** Whether one entry can carry a mark that its element can read. */
+const marks1 = (a, e) => !!a?.how && (e.type === 'ObjectExpression' ? !!a.how.ref || (!!a.how.object && !a.how.object.properties.some((p) => p.type === 'RestElement'))
+  : e.type === 'ArrayExpression' ? !!a.how.pair && a.how.pair.elements.every((p) => p?.type === 'Identifier') && a.list.every((x) => x.type === 'ArrayExpression' && [0, 1].includes(a.how.pair.elements.length - x.elements.length))
+    : /^(?:String|Numeric)Literal$/.test(e.type) && !!a.how.ref);
 /** What an entry says, to find it again when the list has changed; '' when one entry cannot be told from the others. */
 export function entryOf(code, Babel, { start, nth, of }) {
-  const a = around(at(read(code, Babel), start), of), e = a?.list[nth];
-  return e && /^(?:Identifier|ObjectPattern)$/.test(a.param?.type) && (e.type === 'ObjectExpression' ? a.param.type === 'Identifier' || !a.param.properties.some((p) => p.type === 'RestElement') : /^(?:String|Numeric)Literal$/.test(e.type) && a.param.type === 'Identifier') ? code.slice(e.start, e.end) : '';
+  const all = read(code, Babel), a = around(all, at(all, start), of), e = a?.list[nth];
+  return e && marks1(a, e) ? code.slice(e.start, e.end) : '';
 }
-export const placeOf = (code, Babel, { start, of, entry }) => around(at(read(code, Babel), start), of)?.list.findIndex((e) => code.slice(e.start, e.end) === entry) ?? -1;
+export const placeOf = (code, Babel, { start, of, entry }) => { const all = read(code, Babel); return around(all, at(all, start), of)?.list.findIndex((e) => code.slice(e.start, e.end) === entry) ?? -1; };
 /**
- * A class for one of several alike. It is noted in that one's own entry (look: "edit-1"), so it goes
- * where the entry goes; the element takes it from there.
+ * Marks one of several alike, for rules that begin with .name.name-one. The element gets the class
+ * `name`, as all of its kind; that one's own entry notes `name-one` (look: "edit-1-one"), so the mark
+ * goes where the entry goes. Both are needed: other elements of the entry read the same note.
  */
 export function markOne(code, Babel, { start, nth, of, name }) {
-  const el = at(read(code, Babel), start), a = around(el, of), e = a?.list[nth];
-  if (!e || !entryOf(code, Babel, { start, nth, of })) return NO('These are drawn by the same line of the page, so they can only be changed together.');
-  const edits = [], open = el.node.openingElement, cls = open.attributes.find((x) => x.type === 'JSXAttribute' && x.name.name === 'className');
+  const all = read(code, Babel), el = at(all, start), a = around(all, el, of), e = a?.list[nth], how = a?.how;
+  if (!e || !marks1(a, e)) return NO('These are drawn by the same line of the page, so they can only be changed together.');
+  const mark = name + '-one', edits = [], open = el.node.openingElement, cls = open.attributes.find((x) => x.type === 'JSXAttribute' && x.name.name === 'className');
   let from;
   if (e.type === 'ObjectExpression') {
-    const has = e.properties.find((p) => p.key?.name === 'look');
-    if (has && has.value.type !== 'StringLiteral') return NO('This entry cannot be marked.');
-    if (has) edits.push([has.value.end - 1, has.value.end - 1, ' ' + name]); else edits.push([e.start + 1, e.start + 1, ` look: "${name}",`]);
-    if (a.param.type === 'Identifier') from = `${a.param.name}.look`;
-    else { from = 'look'; if (!a.param.properties.some((p) => p.key?.name === 'look')) edits.push([a.param.start + 1, a.param.start + 1, ' look,']); }
-    from = `(${from} || "")`;
-  } else from = `(${a.param.name} === ${code.slice(e.start, e.end)} ? "${name}" : "")`;
-  const v = cls?.value, now = v && code.slice(v.type === 'StringLiteral' ? v.start : v.expression.start, v.type === 'StringLiteral' ? v.end : v.expression.end);
-  if (!now?.includes(from)) edits.push(cls ? [v.start, v.end, `{${v.type === 'StringLiteral' ? JSON.stringify(v.value + ' ') : `(${now}) + " "`} + ${from}}`] : [open.name.end, open.name.end, ` className={${from}}`]);
+    const has = e.properties.find((p) => p.key?.name === 'look' || p.key?.value === 'look');
+    if (has && has.value?.type !== 'StringLiteral') return NO('This entry cannot be marked.');
+    if (has) edits.push([has.value.end - 1, has.value.end - 1, ' ' + mark]); else edits.push([e.start + 1, e.start + 1, ` look: "${mark}"${e.properties.length ? ',' : ''}`]);
+    if (how.ref) from = `(${how.ref}.look || "")`;
+    else { from = '(look || "")'; if (!how.object.properties.some((p) => p.key?.name === 'look')) edits.push([how.object.start + 1, how.object.start + 1, ' look,']); }
+  } else if (e.type === 'ArrayExpression') {
+    const names = how.pair.elements, seen = names.at(-1).name === 'look', has = seen && e.elements.length === names.length ? e.elements.at(-1) : null;
+    if (!seen && names.length !== e.elements.length) return NO('This entry cannot be marked.');
+    if (has && has.type !== 'StringLiteral') return NO('This entry cannot be marked.');
+    if (has) edits.push([has.end - 1, has.end - 1, ' ' + mark]); else edits.push([e.elements.at(-1).end, e.elements.at(-1).end, `, "${mark}"`]);
+    if (!seen) edits.push([names.at(-1).end, names.at(-1).end, ', look']);
+    from = '(look || "")';
+  } else from = `(${how.ref} === ${code.slice(e.start, e.end)} ? "${mark}" : "")`;
+  const v = cls?.value, text = v?.type === 'StringLiteral', now = v && !text ? code.slice(v.expression.start, v.expression.end) : '', mine = JSON.stringify((text ? v.value + ' ' : '') + name + ' ');
+  const value = `{${mine} + ${now ? `(${now})${now.includes(from.slice(1, -1)) ? '' : ` + " " + ${from}`}` : from}}`;
+  edits.push(cls ? [v.start, v.end, value] : [open.name.end, open.name.end, ` className=${value}`]);
   let moved = 0; for (const [x, , t] of edits) if (x < start) moved += t.length;
   for (const [x, y, t] of edits.sort((p, q) => q[0] - p[0])) code = code.slice(0, x) + t + code.slice(y);
   return { code, start: start + moved };
@@ -198,14 +226,14 @@ export const styled = (code, Babel, start) => at(read(code, Babel), start)?.node
 const reorder = (code, list, order) => { let out = code.slice(0, list[0].start); list.forEach((e, i) => { const n = list[order[i]]; out += code.slice(n.start, n.end) + (i < list.length - 1 ? code.slice(e.end, list[i + 1].start) : ''); }); return out + code.slice(list.at(-1).end); };
 
 export function remove(code, Babel, { start, section, nth = 0, of = 1 }) {
-  const all = read(code, Babel), list = entries(at(all, start), of);
+  const all = read(code, Babel), list = entries(all, at(all, start), of);
   if (list) { const i = nth, [a, b] = i < list.length - 1 ? [list[i].start, list[i + 1].start] : [list[i - 1].end, list[i].end]; return put(code, a, b, ''); }
   const p = piece(all, start, section); if (p.error) return p;
   if (p.stands) return put(code, p.el.node.start, p.el.node.end, p.stands);
   const [a, b] = span(code, p.el.node); return put(code, a, b, '');
 }
 export function duplicate(code, Babel, { start, section, nth = 0, of = 1 }) {
-  const all = read(code, Babel), list = entries(at(all, start), of);
+  const all = read(code, Babel), list = entries(all, at(all, start), of);
   if (list) { const e = list[nth], gap = nth ? code.slice(list[nth - 1].end, e.start) : list[1] ? code.slice(e.end, list[1].start) : ', '; return put(code, e.end, e.end, gap + code.slice(e.start, e.end)); }
   const p = piece(all, start, section); if (p.error) return p;
   if (p.stands) return NO('This part is shown on a condition and cannot be doubled here.');
@@ -213,7 +241,7 @@ export function duplicate(code, Babel, { start, section, nth = 0, of = 1 }) {
 }
 /** Swap with the neighbour before (-1) or after (1). */
 export function move(code, Babel, { start, section, by, nth = 0, of = 1 }) {
-  const all = read(code, Babel), items = entries(at(all, start), of);
+  const all = read(code, Babel), items = entries(all, at(all, start), of);
   if (items) { const to = nth + by; if (!items[to]) return NO(by < 0 ? 'It is the first one already.' : 'It is the last one already.'); const order = items.map((_, i) => (i === nth ? to : i === to ? nth : i)); return { code: reorder(code, items, order), start, nth: to }; }
   const p = piece(all, start, section); if (p.error) return p;
   if (p.stands) return NO('This part is shown on a condition and cannot be moved here.');
@@ -240,12 +268,12 @@ export function moveTo(code, Babel, { start, section, nth = 0, of = 1, to, side 
   const all = read(code, Babel), a = at(all, start), b = at(all, to.start);
   if (!a || !b) return NO('This part is not in the page’s own code.');
   if (a === b) {
-    const list = entries(a, of); if (!list) return NO('This is one of a list the page draws from its data. Change the list in the Code tab, or ask for it.');
+    const list = entries(all, a, of); if (!list) return NO('This is one of a list the page draws from its data. Change the list in the Code tab, or ask for it.');
     const order = list.map((_, i) => i).filter((i) => i !== nth), put = order.indexOf(to.nth) + (side === 'after' ? 1 : 0);
     if (nth === to.nth) return { code, start, nth };
     order.splice(put, 0, nth); return { code: reorder(code, list, order), start, nth: put };
   }
-  if (entries(a, of)) return NO('It is one of a list: it can change places with the others, but not leave them.');
+  if (entries(all, a, of)) return NO('It is one of a list: it can change places with the others, but not leave them.');
   const p = piece(all, start, section); if (p.error) return p;
   if (p.stands) return NO('This part is shown on a condition and cannot be moved here.');
   // a whole section goes beside a whole section, a part of one beside another part
@@ -307,7 +335,7 @@ export function addClass(code, Babel, { start, name }) {
 export function about(code, Babel, start, section, nth = 0, of = 1) {
   const all = read(code, Babel), el = at(all, start), p = piece(all, start, section);
   if (!el) return { move: false };
-  const items = entries(el, of); if (items) return { move: true, up: nth > 0, down: nth < items.length - 1, remove: true, entry: true, whole: '' };
+  const items = entries(all, el, of); if (items) return { move: true, up: nth > 0, down: nth < items.length - 1, remove: true, entry: true, whole: '' };
   const list = p.el?.parent.children?.filter(real) || [], i = list.indexOf(p.el?.node);
   return { move: !p.error && !p.stands && i >= 0, up: i > 0 && list[i - 1].type !== 'JSXText', down: i >= 0 && i < list.length - 1 && list[i + 1].type !== 'JSXText', remove: !p.error, why: p.error, whole: p.el && p.el !== el ? section : '' };
 }

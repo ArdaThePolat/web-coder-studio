@@ -153,7 +153,11 @@ exists where it is, or was dropped into itself. Of 208 lists drawn from data, 20
 | heading: "make this shorter" | 8 s | not shorter; checked since |
 | heading: "translate this to Turkish" | 5 s | wrong words: the model does not know Turkish. The reply says to have it checked |
 
-Nothing outside the chosen part changed in any of them.
+Nothing outside the chosen part changed in any of these. That was luck in places: an independent review
+of the first version then broke the promise in a dozen ordinary ways, with a mock model whose replies it
+wrote. A second request about the same part rewrote its section; "only this one" on a card's title
+coloured the whole card, and went by position, so it passed to another card when one was deleted; a rule
+like `h1 + p` reached the neighbour. All were fixed and its probes run again.
 
 **Sliding while zoomed in:** at 181% the view could move 31 px of 780, because WebKit does not enlarge a
 scroll area when only a transform grows. The earlier check of this used a page and a scroll bar style
