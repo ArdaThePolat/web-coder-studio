@@ -143,7 +143,7 @@ function around(all, el, of) {
     let list = call.callee.object;
     if (list.type === 'Identifier') { const b = el.path.scope.getBinding(list.name); list = b && steady(b) && b.path.node.id?.type === 'Identifier' ? b.path.node.init : null; }
     if (list?.type !== 'ArrayExpression' || list.elements.length !== of || !list.elements.every((e) => e && e.type !== 'SpreadElement')) return null;
-    return { list: list.elements, how: reach(f.params[0]), own };
+    return { list: list.elements, how: reach(f.params[0]), own, whole: [f] };
   }
   // a component that is used once, for the entries of a list
   const name = f?.id?.name ?? (call?.type === 'VariableDeclarator' ? call.id.name : ''), uses = /^[A-Z]/.test(name || '') ? all.elements.filter(({ node }) => node.openingElement.name.name === name) : [];
@@ -157,42 +157,46 @@ function around(all, el, of) {
     if (prop && param?.type === 'Identifier') how = { ref: `${param.name}.${prop}` };
     else if (prop && param?.type === 'ObjectPattern') { const p = param.properties.find((x) => x.key?.name === prop); if (p) how = p.value.type === 'Identifier' ? { ref: p.value.name } : p.value.type === 'ObjectPattern' ? { object: p.value } : null; }
   }
-  return { list: from.list, how, own };
+  return { list: from.list, how, own, whole: [...from.whole, f] };
 }
 const entries = (all, el, of) => { const a = around(all, el, of); return a?.own ? a.list : null; };
+const MARK = '_mark';
 /** Whether one entry can carry a mark that its element can read. */
-const marks1 = (a, e) => !!a?.how && (e.type === 'ObjectExpression' ? !!a.how.ref || (!!a.how.object && !a.how.object.properties.some((p) => p.type === 'RestElement'))
+const marks1 = (a, e, code) => !!a?.how && !a.whole.some((f) => /\bObject\.(?:values|entries|keys)\(|JSON\.stringify\(|\bin\s+\w+\)/.test(code.slice(f.start, f.end))) && (e.type === 'ObjectExpression' ? !!a.how.ref || (!!a.how.object && !a.how.object.properties.some((p) => p.type === 'RestElement'))
   : e.type === 'ArrayExpression' ? !!a.how.pair && a.how.pair.elements.every((p) => p?.type === 'Identifier') && a.list.every((x) => x.type === 'ArrayExpression' && [0, 1].includes(a.how.pair.elements.length - x.elements.length))
-    : /^(?:String|Numeric)Literal$/.test(e.type) && !!a.how.ref);
+    : /^(?:String|Numeric)Literal$/.test(e.type) && !!a.how.ref && a.list.filter((x) => x.value === e.value).length === 1);
 /** What an entry says, to find it again when the list has changed; '' when one entry cannot be told from the others. */
 export function entryOf(code, Babel, { start, nth, of }) {
   const all = read(code, Babel), a = around(all, at(all, start), of), e = a?.list[nth];
-  return e && marks1(a, e) ? code.slice(e.start, e.end) : '';
+  return e && marks1(a, e, code) ? code.slice(e.start, e.end) : '';
 }
-export const placeOf = (code, Babel, { start, of, entry }) => { const all = read(code, Babel); return around(all, at(all, start), of)?.list.findIndex((e) => code.slice(e.start, e.end) === entry) ?? -1; };
+export function placeOf(code, Babel, { start, of, entry, nth }) {
+  const all = read(code, Babel), list = around(all, at(all, start), of)?.list.map((e) => code.slice(e.start, e.end) === entry) || [];
+  return list[nth] ? nth : list.filter(Boolean).length === 1 ? list.indexOf(true) : -1;
+}
 /**
  * Marks one of several alike, for rules that begin with .name.name-one. The element gets the class
- * `name`, as all of its kind; that one's own entry notes `name-one` (look: "edit-1-one"), so the mark
+ * `name`, as all of its kind; that one's own entry notes `name-one` (_mark: "edit-1-one"), so the mark
  * goes where the entry goes. Both are needed: other elements of the entry read the same note.
  */
 export function markOne(code, Babel, { start, nth, of, name }) {
   const all = read(code, Babel), el = at(all, start), a = around(all, el, of), e = a?.list[nth], how = a?.how;
-  if (!e || !marks1(a, e)) return NO('These are drawn by the same line of the page, so they can only be changed together.');
+  if (!e || !marks1(a, e, code)) return NO('These are drawn by the same line of the page, so they can only be changed together.');
   const mark = name + '-one', edits = [], open = el.node.openingElement, cls = open.attributes.find((x) => x.type === 'JSXAttribute' && x.name.name === 'className');
   let from;
   if (e.type === 'ObjectExpression') {
-    const has = e.properties.find((p) => p.key?.name === 'look' || p.key?.value === 'look');
+    const has = e.properties.find((p) => p.key?.name === MARK || p.key?.value === MARK);
     if (has && has.value?.type !== 'StringLiteral') return NO('This entry cannot be marked.');
-    if (has) edits.push([has.value.end - 1, has.value.end - 1, ' ' + mark]); else edits.push([e.start + 1, e.start + 1, ` look: "${mark}"${e.properties.length ? ',' : ''}`]);
-    if (how.ref) from = `(${how.ref}.look || "")`;
-    else { from = '(look || "")'; if (!how.object.properties.some((p) => p.key?.name === 'look')) edits.push([how.object.start + 1, how.object.start + 1, ' look,']); }
+    if (has) edits.push([has.value.end - 1, has.value.end - 1, ' ' + mark]); else edits.push([e.start + 1, e.start + 1, ` ${MARK}: "${mark}"${e.properties.length ? ',' : ''}`]);
+    if (how.ref) from = `(${how.ref}.${MARK} || "")`;
+    else { from = `(${MARK} || "")`; if (!how.object.properties.some((p) => p.key?.name === MARK)) edits.push([how.object.start + 1, how.object.start + 1, ` ${MARK},`]); }
   } else if (e.type === 'ArrayExpression') {
-    const names = how.pair.elements, seen = names.at(-1).name === 'look', has = seen && e.elements.length === names.length ? e.elements.at(-1) : null;
+    const names = how.pair.elements, seen = names.at(-1).name === MARK, has = seen && e.elements.length === names.length ? e.elements.at(-1) : null;
     if (!seen && names.length !== e.elements.length) return NO('This entry cannot be marked.');
     if (has && has.type !== 'StringLiteral') return NO('This entry cannot be marked.');
     if (has) edits.push([has.end - 1, has.end - 1, ' ' + mark]); else edits.push([e.elements.at(-1).end, e.elements.at(-1).end, `, "${mark}"`]);
-    if (!seen) edits.push([names.at(-1).end, names.at(-1).end, ', look']);
-    from = '(look || "")';
+    if (!seen) edits.push([names.at(-1).end, names.at(-1).end, `, ${MARK}`]);
+    from = `(${MARK} || "")`;
   } else from = `(${how.ref} === ${code.slice(e.start, e.end)} ? "${mark}" : "")`;
   const v = cls?.value, text = v?.type === 'StringLiteral', now = v && !text ? code.slice(v.expression.start, v.expression.end) : '', mine = JSON.stringify((text ? v.value + ' ' : '') + name + ' ');
   const value = `{${mine} + ${now ? `(${now})${now.includes(from.slice(1, -1)) ? '' : ` + " " + ${from}`}` : from}}`;
@@ -208,10 +212,12 @@ export function follow(before, after, start) {
   while (j < most - i && before.at(-1 - j) === after.at(-1 - j)) j++;
   return start < i ? start : start >= before.length - j ? start + after.length - before.length : -1;
 }
-/** The one element a component draws as its outermost; -1 when there are several, or none of its own. */
-export function rootOf(code, Babel, name) {
-  const all = read(code, Babel).elements.filter((e) => (e.parent.type === 'ReturnStatement' || e.parent.type === 'ArrowFunctionExpression') && (() => { const f = e.up.findIndex((n) => /Function/.test(n.type)), n = e.up[f]; return (n?.id?.name ?? e.up[f + 1]?.id?.name) === name; })());
-  return all.length === 1 && HOST(all[0].node) ? all[0].node.openingElement.start : -1;
+/** The outermost elements a component draws itself: one mostly, more from a fragment or several returns. */
+export function rootsOf(code, Babel, name) {
+  return read(code, Babel).elements.filter((e) => {
+    const f = e.up.findIndex((n) => /Function/.test(n.type) && /^[A-Z]/.test(n.id?.name ?? e.up[e.up.indexOf(n) + 1]?.id?.name ?? '')), n = e.up[f];
+    return HOST(e.node) && (n?.id?.name ?? e.up[f + 1]?.id?.name) === name && !e.up.slice(0, f).some((x) => x.type === 'JSXElement');
+  }).map((e) => e.node.openingElement.start);
 }
 /** Where the words of an element come from: 'own' in its code, 'data' from a list or a value, 'both'. */
 export function wordsFrom(code, Babel, start) {
@@ -304,21 +310,29 @@ export function find(code, Babel, { start, jsx }) {
   return same.length === 1 ? same[0].node.start : -1;
 }
 /** Another version of one element, in its place. Everything around it stays as it is, letter by letter. */
-export function setItem(code, Babel, { start, jsx }) {
+export function setItem(code, Babel, { start, jsx, free = {} }) {
   const all = read(code, Babel), el = at(all, start); if (!el) return NO('This part is not in the page’s own code.');
   jsx = jsx.trim().replace(/;$/, '').replace(/^\(\s*([\s\S]*?)\s*\)$/, '$1').trim();
   let one; try { one = read(`(${jsx})`, Babel); } catch { return NO('The new version is not whole.'); }
   const root = one.elements.find((e) => e.node.start === 1);
   if (!root || root.node.end !== jsx.length + 1) return NO('The new version is not one element.');
   const old = code.slice(el.node.start, el.node.end);
-  const flatly = (t) => t.replace(/\s/g, ''), said = flatly(jsx);
-  const inner = (e) => e.path.node.openingElement.attributes.filter((a) => a.type === 'JSXAttribute' && /^on[A-Z]|^ref$/.test(a.name.name)).map((a) => flatly(old.slice(a.start - el.node.start, a.end - el.node.start)));
-  for (const does of all.elements.filter((e) => e.node.start >= el.node.start && e.node.end <= el.node.end).flatMap(inner)) if (!said.includes(does)) return NO('The new version lost what happens on a click.');
+  // free: the request itself takes something away, or changes what a click does
+  const flatly = (t) => t.replace(/\s/g, '').replace(/['`]/g, '"').replace(/;\}/g, '}'), said = flatly(jsx), count = (list, tag) => list.filter((e) => e.node.openingElement.name.name === tag).length;
+  const inside = all.elements.filter((e) => e.node.start >= el.node.start && e.node.end <= el.node.end);
+  for (const e of inside) for (const a of e.node.openingElement.attributes) {
+    if (a.type !== 'JSXAttribute' || !/^on[A-Z]|^ref$/.test(a.name.name) || said.includes(flatly(code.slice(a.start, a.end)))) continue;
+    const tag = e.node.openingElement.name.name, gone = e !== el && count(one.elements, tag) < count(inside, tag);
+    const other = one.elements.some((n) => n.node.openingElement.name.name === tag && n.node.openingElement.attributes.some((b) => b.name?.name === a.name.name && !/^(?:\{?\(?\w*\)?=>\{\}\}?)$/.test(flatly(`(${jsx})`.slice(b.value?.start ?? 0, b.value?.end ?? 0)))));
+    if (!(gone && free.less) && !(free.does && other)) return NO('The new version lost what happens on a click.');
+  }
   if (one.elements.some((e) => /^(?:input|img|br|hr|source|wbr)$/.test(e.node.openingElement.name.name) && e.node.children.some(real))) return NO('The new version is not whole.');
-  // {item.name} in it would become one fixed text for all
-  const VALUE = /\{\s*[a-z_$][\w$]*(?:\??\.[\w$]+)*\s*\}/gi, whole = flatly(code);
-  for (const [value] of old.matchAll(VALUE)) if (!said.includes(flatly(value))) return NO('The new version lost what comes from the data.');
-  for (const [value] of jsx.matchAll(VALUE)) if (value.includes('.') && !whole.includes(flatly(value).slice(1, -1))) return NO('The new version shows a value the page does not have.');
+  if (/\buse[A-Z]\w*\(/.test(jsx) && !/\buse[A-Z]\w*\(/.test(old)) return NO('The new version is not whole.');
+  // {item.name} in it would become one fixed text for all. What only exists inside the element may have other names
+  const values = new Set(), simple = (e) => e?.type === 'Identifier' ? e : /^(?:Optional)?MemberExpression$/.test(e?.type) && !e.computed ? simple(e.object) : null;
+  el.path.traverse({ JSXExpressionContainer(p) { const e = p.node.expression, root = simple(e), b = root && root.name !== 'undefined' && p.scope.getBinding(root.name); if (b && !(b.scope.block.start >= el.node.start && b.scope.block.end <= el.node.end)) values.add(flatly(code.slice(e.start, e.end))); } });
+  if (!free.less) for (const v of values) if (!said.includes(`{${v}}`)) return NO('The new version lost what comes from the data.');
+  for (const [value] of jsx.matchAll(/\{\s*[a-z_$][\w$]*(?:\??\.[\w$]+)+\s*\}/gi)) for (const [, name] of value.matchAll(/\.([\w$]+)/g)) if (name !== 'length' && !new RegExp(`\\.${name}\\b|\\b${name}\\s*:|[{,]\\s*${name}\\s*[,}]`).test(code)) return NO('The new version shows a value the page does not have.');
   const next = put(code, el.node.start, el.node.end, jsx), known = new Set(all.globals), odd = read(next.code, Babel).globals.filter((g) => !known.has(g) && !/^(?:React|ReactDOM|window|document|console|Math|Date|Number|String|Array|Object|JSON|Intl|undefined|navigator|location|setTimeout|clearTimeout|alert|DataChart|Photo|DATA)$/.test(g));
   return odd.length ? NO(`The new version uses ${odd[0]}, which the page does not have.`) : { ...next, start };
 }

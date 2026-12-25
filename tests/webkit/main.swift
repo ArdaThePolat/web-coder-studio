@@ -10,7 +10,7 @@ conf.userContentController.addScriptMessageHandler(delegate, contentWorld: .page
 final class Behind: WKWebView { override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true } }
 let web = Behind(frame: NSRect(x: 0, y: 0, width: 1360, height: 860), configuration: conf)
 let w = NSWindow(contentRect: web.frame, styleMask: [.titled], backing: .buffered, defer: false)
-w.contentView = web; w.setFrameOrigin(NSPoint(x: 80, y: 40)); w.orderBack(nil)
+w.contentView = web; w.setFrameOrigin(NSPoint(x: -20000, y: 40)); w.orderBack(nil)       // out of reach of the real mouse
 delegate.web = web; delegate.window = w; web.navigationDelegate = delegate; web.uiDelegate = delegate
 delegate.watchFingers()
 conf.userContentController.addUserScript(WKUserScript(source: "addEventListener('message', (e) => { if (e.data?.studio === 'spot' && !e.data.none) window.__spot = e.data; })", injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -83,6 +83,13 @@ let place = "const p=document.getElementById('pan'),b=document.querySelector('#s
     let shown = await js("const n=document.getElementById('note');return (n.hidden?'hidden ':'')+getComputedStyle(n).visibility+' '+document.getElementById('note-what').textContent"); ok("a click opens the panel beside the part", shown.hasPrefix("visible Hero heading"), shown)
     let spot = await numbers("const b=document.querySelector('#sheet iframe:not(.next)').getBoundingClientRect(),p=window.__spot;return p?[b.left+p.x+p.w,b.top+p.y+p.h].join(' '):''")
     if spot.count == 2 { await drag(CGPoint(x: spot[0] + 1, y: spot[1] + 1), CGPoint(x: spot[0] - 20, y: spot[1] + 160)); await nap(1.2); s = await js(code); ok("its corner makes it larger", s.contains("fontSize: \""), String(s.suffix(900).prefix(300))) } else { ok("the part says where it is", false, "\(spot)") }
+    // more than five seconds later, when WebKit has forgotten the click: keys, and Undo from the menu
+    func key(_ code: UInt16, _ chars: String, _ flags: NSEvent.ModifierFlags = []) { for t in [NSEvent.EventType.keyDown, .keyUp] { w.sendEvent(NSEvent.keyEvent(with: t, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)!) } }
+    w.makeFirstResponder(web); _ = await js("document.querySelector('#sheet iframe:not(.next)').focus()"); await nap(6)
+    for _ in 0..<3 { key(124, "\u{F703}"); await nap(0.08) }; await nap(1.4); s = await js(code)
+    ok("the arrow keys nudge it, long after the click", s.contains("translate: \"3px 0px\""), String(s.suffix(900).prefix(300)))
+    await nap(5.5); delegate.call("menu", "undo"); await nap(1.2); s = await js(code)
+    ok("Undo from the menu takes that back", !s.contains("translate:"), String(s.suffix(900).prefix(300)))
 }
 Task { @MainActor in await run(); print(failed == 0 ? "\nall passed" : "\n\(failed) failed"); exit(failed == 0 ? 0 : 1) }
 app.run()

@@ -1,6 +1,6 @@
 #!/bin/bash
-# run.sh: pinch and slide in WebKit, with the app's own window code. macOS only; a window opens behind
-# the others for about 15 seconds. Runs with both kinds of scroll bars, since they change the layout.
+# run.sh: pinch and slide in WebKit, with the app's own window code. macOS only; it takes
+# about 30 seconds, in a window off the screen. Runs with both kinds of scroll bars, since they change the layout.
 #   PAGE=<html file>   try another page than tests/fixture.html
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."

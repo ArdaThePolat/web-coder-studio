@@ -220,7 +220,7 @@
   function aim(t, across, side) {
     if (!t) { drag.to = null; line.style.display = 'none'; return; }
     if (drag.to?.el === t && drag.to.side === side) return;
-    drag.to = { el: t, side, id: Math.random(), can: false };
+    drag.to = { el: t, side, id: Math.random(), can: null };
     const a = t.getBoundingClientRect(), at = side === 'after';
     Object.assign(line.style, { display: 'block', background: 'transparent', ...(across ? { left: (at ? a.right + 3 : a.left - 6) + 'px', top: a.top + 'px', width: '3px', height: a.height + 'px' } : { left: a.left + 'px', top: (at ? a.bottom + 3 : a.top - 6) + 'px', width: a.width + 'px', height: '3px' }) });
     // the studio looks in the source whether it can go there; until then no line is shown
@@ -243,10 +243,11 @@
     if (!d.on) return;
     dropped = performance.now(); const back = () => { for (const [t, css] of d.css) css === null ? t.removeAttribute('style') : t.setAttribute('style', css); };
     if (d.h || d.free) { if (!keep) back(); else if (d.height) sized(d.el, {}, { height: String(d.height) }); else if (Object.keys(d.style).length) sized(d.el, d.style); return; }
-    back(); if (keep && d.to?.can) send('dropped', { ...say(d.el), to: say(d.to.el), side: d.to.side }); else if (keep) send('nowhere', { why: d.to?.why });
+    // not answered yet, after a quick throw: the studio decides when it arrives
+    back(); if (keep && d.to && d.to.can !== false) send('dropped', { ...say(d.el), to: say(d.to.el), side: d.to.side }); else if (keep) send('nowhere', { why: d.to?.why });
   }
   const up = (e) => { if (typing?.el.contains(e.target)) return; e.preventDefault(); e.stopImmediatePropagation(); drop(true); };
-  const HEAR = [['pointermove', dragging], ['click', pick], ['dblclick', again], ['keydown', keys], ['mousedown', block], ['pointerdown', down], ['pointerup', up], ['pointercancel', () => drop(false)], ['blur', (e) => { if (e.target === window) drop(false); }], ['dragstart', block], ['mouseup', block], ['submit', block]];
+  const HEAR = [['pointermove', dragging], ['click', pick], ['dblclick', again], ['keydown', keys], ['mousedown', block], ['pointerdown', down], ['pointerup', up], ['pointercancel', () => drop(false)], ['dragstart', block], ['mouseup', block], ['submit', block]];
   function stop() {
     if (!picking) return;
     drop(false); finish(true); picking = false; it = null; spot = ''; hover.remove(); chosen.remove(); line.remove(); document.documentElement.style.cursor = '';

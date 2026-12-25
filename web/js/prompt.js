@@ -229,13 +229,16 @@ export function item({ html, name, change, jsx, text = '', data = {}, looks = fa
 /** New words for one text of the page: [system, user]. */
 export const wording = ({ html, text, change }) => ['You write the texts of web pages. You get one text of a page and what should be different about it. Answer with the new text only, about as long as the old one unless the request says otherwise: no quotation marks, no explanation. Keep its facts.', `The page: "${titleOf(html)}".\n\nThe text: ${text}\n\nChange: ${change}`];
 /** Requests about what a text says, not about how it looks. */
-export const isWording = (t) => /\b(?:re-?writ\w*|writ\w*|re-?word\w*|phras\w*|re-?phras\w*|say\w*|sentences?|words?|wording|text|tone|friendl\w*|formal\w*|translat\w*|simpl\w*|short(?:er|en)|longer|catch\w*|punch\w*|spelling|typos?|grammar)\b/i.test(t) && !/colou?r|background|font|size|big|large|small|bold|italic|underlin|align|cent(?:er|re)|spac|border|corner|dark|light|upper-?case|lower-?case|capital|shadow|hid(?:e|den)|show|animat|move|position|column|row\b/i.test(t) && !colourOf(t);
+export const isWording = (t) => /\b(?:re-?writ\w*|write|re-?word\w*|(?:re-?)?phras\w*|say (?:this|it|that)|sentences?|wording|friendl\w*|formal\w*|translat\w*|simpl(?:er|ify|y put)|short(?:er|en)|longer|catch(?:y|ier)|punch(?:y|ier)|spelling|typos?|grammar)\b/i.test(t) && !/colou?r|background|font|size|big|large|small|bold|italic|underlin|align|cent(?:er|re)|spac|border|corner|dark|light|upper-?case|lower-?case|capital|shadow|hid(?:e|den)|show|animat|wrap|glow|stand out|move|position|column|row\b/i.test(t) && !colourOf(t);
+/** What a request sets free: something is to go, or something else is to happen on a click. */
+export const frees = (t) => ({ less: /\b(?:remove|delete|drop|without|take (?:away|out|off)|get rid of|no more|leave out|hide)\b/i.test(t), does: /\b(?:click\w*|press\w*|open\w*|link\w*|scroll\w*|submit\w*|go(?:es)? to|jump\w*|when)\b/i.test(t) });
 /**
  * Rules for one element only: `own` is a selector that no other element has. Each rule holds for the
  * element itself and for what is inside it, wherever in the rule's selector they stand. Variables set
  * for the whole page are set for the element.
  */
-export function onlyFor(own, rules) {
+export function onlyFor(own, rules, html = '') {
+  const fixed = new Set([...html.matchAll(/className="([^"]*)"/g)].flatMap((m) => m[1].split(/\s+/)));
   const outside = (s) => { const out = ['']; let depth = 0; for (const c of s) { if (/[([]/.test(c)) depth++; else if (/[)\]]/.test(c)) depth--; if (c === ',' && !depth) out.push(''); else out[out.length - 1] += c; } return out.map((x) => x.trim()).filter(Boolean); };
   const scope = (sel) => {
     if (/^(?::root|html|body|#root|\*)$/.test(sel)) return [own];
@@ -244,8 +247,9 @@ export function onlyFor(own, rules) {
     // h1 + p with the h1 chosen would be the paragraph after it: from the marked place on, only downwards
     const at = parts.map((p, i) => (/^\s*[>+~]?\s*$/.test(p) || parts.slice(i).some((x) => /^\s*[+~]\s*$/.test(x)) ? -1 : i)).filter((i) => i >= 0);
     const mark = (p) => p.replace(/^((?:[\w-]+|\*)?(?:[.#][\w-]+|\[[^\]]*\])*)/, `$1${own}`), last = parts.at(-1);
-    // the model may name a place around it that it is not in: the element is known without
-    const bare = parts.length > 1 && !/[+~:]/.test(parts.slice(0, -1).join('')) ? [mark(last)] : [];
+    // the model may name a place around it that it is not in: the element is known without. A class the
+    // page only has at times (dark, open) is a condition, and stays
+    const bare = parts.length > 1 && !/[+~:]/.test(parts.slice(0, -1).join('')) && [...parts.slice(0, -1).join('').matchAll(/\.([\w-]+)/g)].every((m) => fixed.has(m[1])) ? [mark(last)] : [];
     return [...bare, ...at.map((i) => parts.map((p, j) => (j === i ? mark(p) : p)).join('')), `${own} ${sel}`];
   };
   // an animation gets a name of its own, or it would be another one for the rest of the page
@@ -257,6 +261,8 @@ export function onlyFor(own, rules) {
 export const clash = (rules, styles) => { const set = new Set([...rules.matchAll(/([\w-]+)\s*:/g)].map((m) => m[1].replace(/-(\w)/g, (_, c) => c.toUpperCase()))); return styles.filter((k) => set.has(k) || (/^background/.test(k) && set.has('background')) || (/^font/.test(k) && set.has('font')) || (/^border/.test(k) && set.has('border')) || (/^(padding|margin)/.test(k) && set.has(/^[a-z]+/.exec(k)[0]))); };
 /** The same rules, said so that they hold against a style on the element itself. */
 export const firmly = (rules) => rules.replace(/([^;{}]+:[^;{}]+?)(\s*!important)?\s*;/g, '$1 !important;');
+/** Rules with a class the page does not have yet: they cannot reach anything that is there. */
+export const newcomers = (html, rules) => { const known = new Set([...css(html).matchAll(/\.([\w-]+)/g)].map((m) => m[1])); return print(rulesOf(rules).filter((r) => /keyframes/.test(r.sel) || r.sel.split(',').every((s) => [...s.matchAll(/\.([\w-]+)/g)].some((m) => !known.has(m[1]))))); };
 /** A class for an element that no other has yet. */
 export const freshClass = (html) => { let n = 1; while (html.includes(`edit-${n}`)) n++; return `edit-${n}`; };
 

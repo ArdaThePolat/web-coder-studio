@@ -156,6 +156,7 @@ viewer.listen((m) => {
     // the few letters typed until the panel has the keyboard; a page that writes more than that made them up
     if (!$('note').hidden && ++letters <= 8) { t.focus(); t.value = (t.value + String(m.letter).slice(0, 2)).trimStart(); growNote(); } }
   else if (working() && m.studio !== 'picked') toast('The model is changing this page. You can already say what comes next.');
+  else if (m.studio === 'picked' && !m.quiet && !byHand()) { /* nobody clicked */ }
   else if (m.studio === 'picked') {
     S.chosen = m.none ? null : m;
     S.target = m.component && component(page(), m.component) ? aimAt(m) : null;
@@ -314,7 +315,7 @@ function drawHand() {
   const next = { left: 'center', center: 'right', right: 'left', start: 'center', justify: 'left' }[st.textAlign] || 'center';
   const set = (name, value) => { commitTyped(); applyEdit((code) => hand.setAttribute(code, window.Babel, { start: S.chosen.s, name, value })); };
   const [type, tall] = (c.chart || '').split(' ');
-  fill(box, h('b', null, say(can.whole || c.component || '') + (can.whole ? '' : c.chart ? ' chart' : ` ${NAMES[c.tag] || ''}`)),
+  fill(box, h('b', null, say(can.whole || c.component || '') + (can.whole ? '' : c.chart ? ' chart' : ` ${NAMES[c.tag] || ''}`)), c.of > 1 && !can.entry && h('span', { class: 'soft', title: 'The page draws them with the same line of its code' }, `all ${c.of} alike`),
     c.chart && [h('select', { 'aria-label': 'Kind of chart', onchange: (e) => { c.chart = `${e.target.value} ${tall}`; set('type', e.target.value); } }, [['bar', 'Bars'], ['line', 'Line'], ['area', 'Area'], ['donut', 'Donut'], ['pie', 'Pie']].map(([v, t]) => h('option', { value: v, ...(v === type ? { selected: true } : {}) }, t))),
       b('Lower', 'Make the chart lower', () => { const n = String(Math.max(160, tall - 60)); c.chart = `${type} ${n}`; set('height', n); }), b('Taller', 'Make the chart taller', () => { const n = String(Math.min(900, +tall + 60)); c.chart = `${type} ${n}`; set('height', n); }),
       h('label', { class: 'tint', title: 'Colour' }, 'Colour', h('input', { type: 'color', 'aria-label': 'Colour', value: '#257de0', onchange: (e) => set('colors', e.target.value) }))],
@@ -333,7 +334,7 @@ function fix() {
   settle();
   let html = page(), what, name;
   const slip = S.broken && repair(html, window.Babel);
-  if (slip) { addVersion(slip.html, 'Put a slip right'); save(); drawAll(); showPage(); if (slip.clean) return; html = page(); }
+  if (slip) { addVersion(slip.html, 'Put a slip right'); goAlong(S.project, html, slip.html, false); save(); drawAll(); showPage(); if (slip.clean) return; html = page(); }
   if (S.broken) {
     what = `Fix this syntax error: ${S.broken.message}. The line is: ${html.split('\n')[S.broken.line - 1]?.trim()}`;
     const at = html.split('\n').slice(0, S.broken.line).join('\n').length;
@@ -593,7 +594,7 @@ function goAlong(p, a, b, inPlace) {
       const to = hand.follow(A, B, t.s), there = to >= 0 && hand.snippet(B, Babel, to);
       let at = there && (there.jsx === t.jsx || (inPlace && there.tag === hand.snippet(A, Babel, t.s)?.tag)) ? to : hand.find(B, Babel, { start: t.s, jsx: t.jsx });
       if (at < 0) return { ...t, lost: true };
-      const nth = t.entry?.src ? hand.placeOf(B, Babel, { start: at, of: t.entry.n, entry: t.entry.src }) : t.nth;
+      const nth = t.entry?.src ? hand.placeOf(B, Babel, { start: at, of: t.entry.n, entry: t.entry.src, nth: t.nth }) : t.nth;
       return { ...t, s: at, jsx: hand.snippet(B, Babel, at).jsx, nth: nth < 0 && inPlace ? t.nth : nth, lost: nth < 0 && !inPlace };
     } catch { return { ...t, lost: true }; }
   };
@@ -603,7 +604,7 @@ function goAlong(p, a, b, inPlace) {
   if (writing) writing = S.target && !S.target.lost ? { target: S.target } : null;
 }
 /** Words whose part is gone: into the request box, not into nothing. */
-function handBack(text) { if (!$('ask').value.trim()) { $('ask').value = text; grow(); } toast('The part you were writing about is not there any more. Your words are in the request box.'); }
+function handBack(text) { const box = $('ask'); box.value = [box.value.trim(), text.trim()].filter(Boolean).join('\n'); grow(); drawSend(); toast('The part you were writing about is not there any more. Your words are in the request box.'); }
 /** After a change: the part that was chosen meanwhile stays chosen; otherwise the changed one is. */
 function chooseAgain(next, job) { viewer.chosen(next && !next.lost ? { s: next.s, nth: next.nth || 0 } : job.spot || null); viewer.edit(true, false); }
 /**
@@ -652,14 +653,14 @@ async function changePart(job, me, target, wish) {
         ([t]) => ({ open: `\n\`\`\`\n\n${alike(t) ? 'The JSX stays the same. The change is made by these CSS rules, with their new values' : 'CSS rules that are new or have new values'} (rules that stay the same are left out):\n\`\`\`css\n`, limit: 700 })], temperature);
     if (!got) continue;
     const [mark, rules] = one ? [jsx, got[0]] : got; let fresh = P.newRules(html, rules), code = s.code, at = start;
-    if (!one && !alike(mark)) { const c = hand.setItem(code, Babel, { start, jsx: mark }); if (c.error) { console.info('Not used:', c.error, mark); continue; } code = c.code; }
+    if (!one && !alike(mark)) { const c = hand.setItem(code, Babel, { start, jsx: mark, free: P.frees(me.text) }); if (c.error) { console.info('Not used:', c.error, mark); continue; } code = c.code; }
     if (fresh) {
       // a style set on the element itself would win over any rule
       const old = P.clash(fresh, styles);
       if (old.length && one) fresh = P.firmly(fresh); else if (old.length && alike(mark)) code = hand.setStyle(code, Babel, { start, style: Object.fromEntries(old.map((k) => [k, null])) }).code || code;
       const c = one ? hand.markOne(code, Babel, { start, nth: target.nth, of: n, name: cls }) : hand.addClass(code, Babel, { start, name: cls }); if (c.error) continue; code = c.code; at = c.start;
     }
-    const next = fresh ? P.addCss(back(code), P.onlyFor(one ? `.${cls}.${cls}-one` : `.${cls}`, fresh), me.text.replace(/\*\//g, '').slice(0, 80)) : back(code);
+    const next = fresh ? P.addCss(back(code), P.onlyFor(one ? `.${cls}.${cls}-one` : `.${cls}`, fresh, html), me.text.replace(/\*\//g, '').slice(0, 80)) : back(code);
     if (next === html || compile(findScript(next).code, Babel).error) continue;
     return put(next, at);
   }
@@ -717,9 +718,9 @@ async function change(job, me, target) {
       if (got) {
         const rules = P.newRules(html, same(got[0]) ? got[1] : P.onlyNew(html, got[1], me.text)), bare = P.applyPart(html, where, same(got[0]) ? old : got[0], ''), s = bare && findScript(bare);
         // its rules hold for this section: an h2 or a button elsewhere is not what was asked about
-        let root = -1; try { root = s && rules ? hand.rootOf(s.code, window.Babel, where) : -1; } catch { /* it does not compile: seen to below */ }
-        const cls = P.freshClass(html), marked = root >= 0 && hand.addClass(s.code, window.Babel, { start: root, name: cls });
-        next = marked?.code ? P.addCss(bare.slice(0, s.from) + marked.code + bare.slice(s.to), P.onlyFor(`.${cls}`, rules), where) : P.applyPart(html, where, same(got[0]) ? old : got[0], rules);
+        let code = s?.code; const cls = P.freshClass(html); let marked = 0;
+        try { if (rules) for (const at of hand.rootsOf(code, window.Babel, where).reverse()) { const c = hand.addClass(code, window.Babel, { start: at, name: cls }); if (c.code) { code = c.code; marked++; } } } catch { /* it does not compile: seen to below */ }
+        next = marked ? P.addCss(bare.slice(0, s.from) + code + bare.slice(s.to), P.onlyFor(`.${cls}`, rules, html), where) : P.applyPart(html, where, same(got[0]) ? old : got[0], P.newcomers(html, rules));
       }
       if (next && next !== html) break;
     }
@@ -940,8 +941,8 @@ let root;
 code.changed((d) => { if (d && S.editing) editing(false); $('code-run').hidden = $('code-revert').hidden = !d; $('code-note').textContent = d ? 'Not in the preview yet' : working() ? 'Being written now' : page() ? '' : 'The source appears here when there is a page.'; });
 function runCode() {
   if (working()) return toast('Wait until the model has finished with this page.');
-  const html = code.value(); if (html === page()) return;
-  addVersion(html, 'Edited by hand'); save(true); drawVersions(); showPage(); drawTitle(); drawMessages(false);
+  const html = code.value(), was = page(); if (html === was) return;
+  addVersion(html, 'Edited by hand'); goAlong(S.project, was, html, false); save(true); drawVersions(); showPage(); drawTitle(); drawMessages(false);
 }
 
 // ---------------------------------------------------------------- exports
@@ -1086,7 +1087,7 @@ $('split').addEventListener('keydown', (e) => { const d = { ArrowLeft: -20, Arro
 /** Undo from the menu: of typing where something is typed, otherwise of the last change to the page. */
 function back(what, f) {
   const el = document.activeElement;
-  if (el?.matches('textarea, input[type=text]') && document.queryCommandEnabled(what)) document.execCommand(what); else if (el?.tagName === 'IFRAME') viewer.say(what); else f();
+  if (el?.matches('textarea, input[type=text]') && document.queryCommandEnabled(what)) document.execCommand(what); else if (el?.tagName === 'IFRAME' && (typed || !S.editing)) viewer.say(what); else f();
 }
 // what the app calls
 window.studio = {
