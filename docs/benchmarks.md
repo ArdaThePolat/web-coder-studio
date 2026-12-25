@@ -137,7 +137,10 @@ changes that spot only).
 
 **Dragging, on 120 pages the model wrote:** 713 random moves tried, 492 possible, none broke a page or
 lost a letter. The others are refused with a reason, mostly because the part uses something that only
-exists where it is, or was dropped into itself. Of 208 lists drawn from data, 205 can be reordered.
+exists where it is, or was dropped into itself. Of 208 lists drawn straight from an array,
+188 can be reordered; the others are also read by number or sorted in place, so an entry's place does not
+say which one it is. Of 85 lists drawn by a component of their own, 75 hand the whole entry over, and
+those can be reordered too.
 
 **One part, one request,** Q8_0, on a real page of 1,400 lines; the source outside the part compared:
 
@@ -151,6 +154,8 @@ exists where it is, or was dropped into itself. Of 208 lists drawn from data, 20
 | footer: "make this darker and smaller" | 17 s | right |
 | card text: "write this in a friendlier way" | 6 s | first one fixed text for all three cards, then a numbered list; right since it is asked for as a text |
 | heading: "make this shorter" | 8 s | not shorter; checked since |
+| one card's title of three: "make this one red and bigger" | 6 s | right, for that card only |
+| link: "remove the border and make it slowly pulse" | 10 s | it pulses since rules hold without the place the model names; the border stayed |
 | heading: "translate this to Turkish" | 5 s | wrong words: the model does not know Turkish. The reply says to have it checked |
 
 Nothing outside the chosen part changed in any of these. That was luck in places: an independent review
