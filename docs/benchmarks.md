@@ -105,3 +105,22 @@ before and after, with the same model (Q8_0) and the same pages:
 | "a section that compares the three classes" | 216, 143 and 102 students for 303, 200 and 143 | the right totals; three other figures made up, and named in the reply |
 
 The last one was not in either report: it came up while their findings were being checked.
+
+A third reader then reviewed the changes themselves, with probes of its own: 17 defects, among them
+words lost when *Done* was pressed while typing, parts of saved pages with Turkish headings that were
+not found any more, and a spelling repair that changed file names. All were fixed, and its probes run
+again: right in every one, except that a plain browser can still lose the words being typed when it
+is reloaded that moment (1 of 2 runs). The Mac app waits for the last save.
+
+One run through all of it in the Mac app (dev build, Q8_0): "a one-page site for a small ceramics
+studio in Kadıköy", with a headline change queued behind it and another page opened meanwhile. The page
+took 8 min 42 s (19,300 tokens), the change followed by itself in 19 s. Quitting in between asked first.
+The model wrote "Kadık Demir" for Kadıköy, also in the headline it was given: since then such words are
+put in without it, and a name that is nowhere on the page is mentioned.
+
+| 2026-12-25 | result |
+| --- | --- |
+| `node tests/page-test.mjs` | 34 of 34 |
+| `node tests/ui-test.mjs` | all passed. On the way: failures while the real model was using the machine, from fixed waits in the tests; they wait for what they need now |
+| `swiftc -typecheck`, macOS 13 target | clean |
+| PDF and PNG of two real pages, WebKit, with the page's new limits | right: 2 and 5 pages, charts drawn |

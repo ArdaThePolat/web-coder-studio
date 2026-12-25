@@ -3,7 +3,7 @@
 Describe a page, and a small model on your own Mac builds it: websites, slide decks, infographics
 and dashboards, next to a live viewer. No account, no key, no cloud.
 
-![The studio: on the left the conversation, a request for an infographic followed by two small changes; on the right the finished page](docs/screenshot.png)
+![The studio: on the left a request for a ceramics studio's site and a new headline; on the right the finished page, its headline chosen, with the bar to change it by hand](docs/screenshot.png)
 
 *A real page, made and changed by the model on an M4 Pro. The figures in it are invented.*
 
@@ -78,7 +78,8 @@ Press **Edit** (⇧⌘P). This part does not use the model, so it is immediate:
 - **Describe a change** without choosing a part. The studio works out which section it is about, or
   adds a new one, and lights up what changed. Only when nothing smaller will do is the whole page
   written again (one to two minutes).
-- **"Make the chart green and bigger"** needs no model: a chart's colour, size and kind are set at once.
+- **"Change the headline to: …"** puts exactly those words there, at once and without the model.
+- **"Make the chart green and bigger"** needs no model either: a chart's colour, size and kind are set at once.
 - **Question** instead of Page answers in words and leaves the page alone.
 
 It is a small model. Exact requests work well ("make the headline say …", "remove the button", "add a
@@ -113,7 +114,7 @@ encodings, a title above the headings, a last line of totals. An Excel file has 
 The **Data** tab shows the columns and lets you try charts on them, one line or bar per region if you
 like (*Split by*), then puts the one you like into the page.
 
-![The Data tab: a line chart of revenue by month, the choices that made it, and the table below](docs/data.png)
+![The Data tab: units by month with a line for each region, the choices that made it, and the table below](docs/data.png)
 
 For a page made from data the work is divided, because a small model designs well and calculates
 badly:
