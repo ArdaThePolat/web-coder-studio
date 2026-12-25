@@ -43,8 +43,7 @@ const parts = {
     await g.mouse.move(at.x + 200, at.y + 60); await wait(100); await g.shot('point'); await g.mouse.click(at.x + 200, at.y + 60); await wait(200);
     ok('pointing names the section', (await g.text('#chips')).startsWith('Hero'), await g.text('#chips'));
     await g.submit('Say it differently, in another colour'); await g.version(2);
-    ok('only that section changed', await g.shown('Changed by the mock') && await g.shown('Cups sold by month'));
-    ok('its new CSS applies', await g.frame2().evaluate(() => getComputedStyle(document.querySelector('h1')).color) === 'rgb(194, 65, 12)');
+    await wait(900); ok('a request with a part chosen changes that part', await g.shown('A steady first quarter') && await g.frame2().evaluate(() => getComputedStyle(document.querySelector('h1')).color) === 'rgb(1, 2, 3)', await g.text('#messages'));
     await g.click('#older'); ok('an older version comes back', await g.shown('A steady first quarter'));
     ok('nothing went wrong in the studio', !g.errors.length, g.errors.join()); 
     await wait(600); await g.reload(); await g.waitForFunction(() => window.studio && document.querySelector('#version').textContent);
@@ -90,8 +89,8 @@ const parts = {
     const src = () => g.$eval('#code-text', (e) => e.value), body = () => g.frame2().evaluate(() => document.body.innerText), order = async (...t) => { const b = await body(), at = t.map((x) => b.indexOf(x)); return at.every((x, i) => x >= 0 && (!i || x > at[i - 1])); };
     const spot = async (sel, n = 0, dx = 0.5, dy = 0.5) => { const f = await (await g.$('#sheet iframe')).boundingBox(), r = await g.frame2().evaluate((s, n) => { const b = document.querySelectorAll(s)[n].getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; }, sel, n); return [f.x + r[0] + r[2] * dx, f.y + r[1] + r[3] * dy]; };
     const editor = () => g.frame2().waitForFunction(() => document.documentElement.style.cursor === 'default'), carry = async (from, to, before) => { await g.mouse.move(...from); await g.mouse.down(); await g.mouse.move(from[0] + 8, from[1] + 8, { steps: 2 }); await g.mouse.move(...to, { steps: 6 }); await wait(250); await before?.(); await g.mouse.up(); await wait(1000); };
-    await g.click('#pick'); await editor();
-    await carry(await spot('li', 0), await spot('li', 2, 0.5, 0.9), () => g.shot('carry')); ok('an entry of a list is carried to another place', await order('Two', 'Three', 'One') && (await src()).includes('[{ t: "Two" }, { t: "Three" }, { t: "One" }]'), await body());
+    await g.click('#pick'); await editor(); const top0 = (await spot('h1'))[1];
+    await carry(await spot('li', 0), await spot('li', 2, 0.5, 0.9), () => g.shot('carry')); ok('the page does not jump when a part is chosen', (await spot('h1'))[1] === top0, top0 + ' ' + (await spot('h1'))[1]); ok('an entry of a list is carried to another place', await order('Two', 'Three', 'One') && (await src()).includes('[{ t: "Two" }, { t: "Three" }, { t: "One" }]'), await body());
     await carry(await spot('.hero p'), await spot('.hero h1', 0, 0.5, 0.1)); ok('words are carried above the heading', await order('Coffee rose', 'A steady first quarter'), await body());
     const was = await src(); await g.mouse.move(...await spot('.hero h1')); await g.mouse.down(); await g.mouse.move(...await spot('li', 1), { steps: 5 }); await wait(150); await g.keyboard.press('Escape'); await g.mouse.up(); await wait(500); ok('Escape puts it back', await src() === was && await order('Coffee rose', 'A steady first quarter', 'Two'));
     await g.keyboard.down('Alt'); await carry(await spot('.hero h1'), (await spot('.hero h1')).map((x, i) => x + (i ? 30 : 60))); await g.keyboard.up('Alt'); ok('with ⌥ it moves freely', /translate: "6\dpx 3\dpx"|translate: "5\dpx [23]\dpx"/.test(await src()), /style=\{\{[^}]*\}\}/.exec(await src())?.[0]);
@@ -103,7 +102,7 @@ const parts = {
     // the panel: one part is asked about, nothing else changes
     const hero = () => g.frame2().evaluate(() => getComputedStyle(document.querySelector('.hero h1')).color), rest = (s) => s.replace(/<h1[\s\S]*?<\/h1>/, '');
     await g.mouse.click(...await spot('.hero h1')); await wait(250); ok('a panel opens beside the chosen part', await g.$eval('#note', (n) => !n.hidden && getComputedStyle(n).visibility === 'visible') && /Hero heading/.test(await g.text('#note-what')), await g.text('#note-what')); await g.shot('note');
-    const n0 = +(/of (\d+)/.exec(await g.text('#version'))[1]), s0 = await src(); await g.keyboard.type('Say this better'); await wait(200); ok('what is typed goes into it', await g.$eval('#note-text', (t) => t.value) === 'Say this better', await g.$eval('#note-text', (t) => t.value));
+    const n0 = +(/of (\d+)/.exec(await g.text('#version'))[1]), s0 = await src(); await g.keyboard.type('S'); await wait(150); await g.keyboard.type('ay this better'); await wait(100); ok('what is typed goes into it', await g.$eval('#note-text', (t) => t.value) === 'Say this better', await g.$eval('#note-text', (t) => t.value));
     await g.keyboard.press('Enter'); await g.version(n0 + 1); await wait(900); ok('the part is changed', /Asked: Say this better/.test(await body()) && /Changed this part, and nothing else/.test(await g.text('#messages')), await g.text('#messages')); ok('and not one letter of the rest', rest(await src()) === rest(s0));
     ok('the page can still be edited', await g.$eval('#pick', (b) => b.ariaPressed) === 'true');
     const others = await g.frame2().evaluate(() => [getComputedStyle(document.querySelector('.notes button')).color, getComputedStyle(document.querySelector('.notes button')).backgroundColor].join()); await g.mouse.click(...await spot('.hero h1')); await wait(250); await g.click('#note-text'); await g.keyboard.type('Another color'); await g.keyboard.press('Enter'); await g.version(n0 + 2); await wait(900);
@@ -113,6 +112,10 @@ const parts = {
     // while the model works, the next part can be asked about; the two wait in line
     await g.mouse.click(...await spot('.hero h1')); await wait(200); await g.click('#note-text'); await g.keyboard.type('Say it slowly'); await g.keyboard.press('Enter'); await wait(300); await g.mouse.click(...await spot('.panel h2')); await wait(250); await g.click('#note-text'); await g.keyboard.type('Say this too'); await g.version(n0 + 4); await wait(1200); ok('what is being written meanwhile stays', await g.$eval('#note-text', (t) => t.value) === 'Say this too' && /Sales chart heading/.test(await g.text('#note-what')), await g.text('#note-what')); await g.keyboard.press('Enter');
     await g.version(n0 + 5); await wait(700); await g.mouse.click(...await spot('.hero h1')); await wait(200); await g.click('#note-text'); await g.keyboard.type('Now very slowly please'); await g.keyboard.press('Enter'); await wait(120); await carry(await spot('li', 0), await spot('li', 2)); ok('nothing is carried while the model works', await order('Two', 'Three', 'One')); await g.version(n0 + 6); await wait(700); ok('and all are done', /Asked: Now very slowly please[\s\S]*Asked: Say this too/.test(await body()), await body());
+    // the words of one of several are its own
+    await g.mouse.click(...await spot('li', 1)); await wait(250); await g.click('#note-text'); await g.keyboard.type('Write this in a friendlier way'); await g.keyboard.press('Enter'); await g.version(n0 + 7); await wait(700); ok('the words of one of several change for it alone', (await src()).includes('[{ t: "Two" }, { t: "A text of its own" }, { t: "One" }]'), /const cards.*/.exec(await src())[0]);
+    // when the part alone does not do, its section is changed, never the whole page
+    await g.mouse.click(...await spot('.hero p')); await wait(200); await g.click('#note-text'); await g.keyboard.type('Turn the whole section around'); await g.keyboard.press('Enter'); await g.version(n0 + 8); ok('otherwise its section is changed', /its section was changed/.test(await g.text('#messages')), await g.text('#messages'));
     ok('nothing went wrong in the studio', !g.errors.length, g.errors.join());
   },
   /** Nothing the person made goes away unseen. */

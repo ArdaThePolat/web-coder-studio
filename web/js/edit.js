@@ -217,6 +217,8 @@ export function setItem(code, Babel, { start, jsx }) {
   if (!root || root.node.end !== jsx.length + 1) return NO('The new version is not one element.');
   const old = code.slice(el.node.start, el.node.end);
   for (const [does] of old.matchAll(/\son[A-Z]\w+=/g)) if (!jsx.includes(does.trim())) return NO('The new version lost what happens on a click.');
+  // {item.name} in it would become one fixed text for all
+  for (const [value] of old.matchAll(/\{\s*[a-z_$][\w$]*(?:\.[\w$]+)+\s*\}/gi)) if (!jsx.replace(/\s/g, '').includes(value.replace(/\s/g, ''))) return NO('The new version lost what comes from the data.');
   const next = put(code, el.node.start, el.node.end, jsx), known = new Set(all.globals), odd = read(next.code, Babel).globals.filter((g) => !known.has(g) && !/^(?:React|ReactDOM|window|document|console|Math|Date|Number|String|Array|Object|JSON|Intl|undefined|navigator|location|setTimeout|clearTimeout|alert|DataChart|Photo|DATA)$/.test(g));
   return odd.length ? NO(`The new version uses ${odd[0]}, which the page does not have.`) : { ...next, start };
 }
@@ -240,6 +242,8 @@ export function about(code, Babel, start, section, nth = 0, of = 1) {
 
 const COLOURS = { green: '#0f8a4b', blue: '#257de0', red: '#d6392f', orange: '#e8701a', purple: '#6a4ce2', violet: '#6a4ce2', teal: '#0f8b8d', turquoise: '#12a3a3', pink: '#d9488f', yellow: '#d9a300', gold: '#b8860b', brown: '#8a5a33', navy: '#1f3a68', black: '#222222', 'gr[ae]y': '#6b7280' };
 const PLAIN = /^(?:please|pls|plz|can|could|you|make|change|turn|set|switch|give|the|this|that|it|its|i|we|want|would|like|need|charts?|graphs?|by|of|for|a|an|and|but|to|into|as|in|is|looks?|so|too|more|much|bit|little|very|even|colou?r(?:ed)?|kind|type|size|big(?:ger)?|larger?|tall(?:er)?|high(?:er)?|small(?:er)?|short(?:er)?|low(?:er)?|not?|don|dont|t|do|instead|from|than|hate|bars?|lines?|area|donut|doughnut|pie)$/i;
+/** The colour a name stands for: --brand-green → a green. '' for none. */
+export const colourOf = (name) => { const w = name.toLowerCase().split(/[^a-z]+/); return Object.entries(COLOURS).find(([k]) => w.some((x) => new RegExp(`^${k}$`).test(x)))?.[1] || ''; };
 /**
  * A request about nothing but a chart's colour, size or kind: { colors, by, type }. Null for any
  * other: every word has to be a plain one, a colour, or from `names`, the headings of the data.

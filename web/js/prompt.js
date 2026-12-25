@@ -6,6 +6,7 @@
 // first line is already written. The functions here give each step's words; app.js runs them.
 import { findScript, component, components, titleOf, colourName, topIndent as top } from './page.js';
 import { tablePrompt, facts, shape, plainLetters } from './data.js';
+import { colourOf } from './edit.js';
 import { photoPart } from './web.js';
 
 export const SYSTEM = `You design and build polished HTML experiences in React. Turn each brief into the format that best serves its audience and goal: a website or interface, a slide presentation, or an informational page. Follow the requested format when the brief specifies one.
@@ -225,6 +226,10 @@ export function item({ html, name, change, jsx, text = '', data = {}, looks = fa
     [!looks && code.length < 7000 && code.trim() !== jsx && `The section it stands in, component ${name}, which stays as it is:\n\`\`\`jsx\n${code}\n\`\`\``, `CSS it uses:\n\`\`\`css\n${cssFor(html, jsx, 6000)}\n\`\`\``, ...extras(change + jsx, data),
       `The element:\n\`\`\`jsx\n${jsx}\n\`\`\``, text && `On the page it reads: "${text}"`, `Change: ${change}`].filter(Boolean).join('\n\n')];
 }
+/** New words for one text of the page: [system, user]. */
+export const wording = ({ html, text, change }) => ['You write the texts of web pages. You get one text of a page and what should be different about it. Answer with the new text only, about as long as the old one unless the request says otherwise: no quotation marks, no explanation. Keep its facts.', `The page: "${titleOf(html)}".\n\nThe text: ${text}\n\nChange: ${change}`];
+/** Requests about what a text says, not about how it looks. */
+export const isWording = (t) => /\b(?:re-?writ\w*|writ\w*|re-?word\w*|phras\w*|re-?phras\w*|say\w*|sentences?|words?|wording|text|tone|friendl\w*|formal\w*|translat\w*|simpl\w*|short(?:er|en)|longer|catch\w*|punch\w*|spelling|typos?|grammar)\b/i.test(t) && !/colou?r|background|font|size|big|large|small|bold|italic|underlin|align|cent(?:er|re)|spac|border|corner|dark|light\b/i.test(t) && !colourOf(t);
 /**
  * Rules for one element only: `own` is a selector that no other element has. Each rule holds for the
  * element itself and for what is inside it, wherever in the rule's selector they stand. Variables set
@@ -315,8 +320,16 @@ export function spell(html, request, before = '') {
 /** Names of the request, by their letters, that are nowhere on the page: a small model does not know how to spell them. */
 export const lost = (html, request) => [...new Set(request.match(/\p{Lu}[\p{L}\p{M}]{3,}/gu) || [])].filter((w) => /[^\x00-\x7f]/.test(w) && !html.toLowerCase().includes(w.toLowerCase())).slice(0, 3);
 
-/** Of the rules a reply holds, those the page does not have word for word. */
-export function newRules(html, rules) { const key = (r) => (r.at + r.sel + r.body).replace(/[\s;]/g, ''), have = new Set(rulesOf(css(html)).map(key)); return print(rulesOf(rules).filter((r) => r.body && !have.has(key(r)))); }
+/**
+ * Of the rules a reply holds, those the page does not have word for word. What was only hinted at
+ * ("...") goes, and so does a value with a variable nobody has set, unless its name is a colour.
+ */
+export function newRules(html, rules) {
+  const key = (r) => (r.at + r.sel + r.body).replace(/[\s;]/g, ''), have = new Set(rulesOf(css(html)).map(key)), set = new Set([...(css(html) + rules).matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
+  const value = (d) => d.replace(/var\((--[\w-]+)\)/g, (all, n) => (set.has(n) ? all : colourOf(n) || '...'));
+  const real = (r) => ({ ...r, body: r.body.split(';').map(value).filter((d) => /:/.test(d) && !/\.\.\.|…/.test(d)).map((d) => d.trim() + ';').join(' ') });
+  return print(rulesOf(rules).map(real).filter((r) => r.body && !have.has(key(r))));
+}
 
 /** Put a changed component back. Null when the reply does not hold it. */
 export function applyPart(html, name, jsx, rules = '') {

@@ -178,7 +178,7 @@
   function down(e) {
     if (typing?.el.contains(e.target)) return;
     e.preventDefault(); e.stopImmediatePropagation();
-    if (e.button || asking) return;
+    drop(false); if (e.button || asking) return;       // one that never heard of its end is over
     const h = e.target.dataset?.h; if (typing && !h) finish(true);
     const el = h ? it : it?.contains(e.target) ? it : part(e.target); if (!el) return;
     drag = { h, el, x: e.clientX, y: e.clientY, css: alike(el).map((t) => [t, t.getAttribute('style')]) };
@@ -226,7 +226,7 @@
   }
   function dragging(e) {
     if (!drag) return move(e);
-    e.preventDefault(); if (!e.buttons) return drop(true);       // let go outside the window
+    e.preventDefault();
     if (!drag.on) { if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5) return; begin(e); }
     if (drag.h) return resize(e);
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y, to = `${Math.round(drag.from[0] + dx)}px ${Math.round(drag.from[1] + dy)}px`;
@@ -244,7 +244,7 @@
     back(); if (keep && d.to?.can) send('dropped', { ...say(d.el), to: say(d.to.el), side: d.to.side }); else if (keep) send('nowhere', { why: d.to?.why });
   }
   const up = (e) => { if (typing?.el.contains(e.target)) return; e.preventDefault(); e.stopImmediatePropagation(); drop(true); };
-  const HEAR = [['pointermove', dragging], ['click', pick], ['dblclick', again], ['keydown', keys], ['mousedown', block], ['pointerdown', down], ['pointerup', up], ['pointercancel', () => drop(false)], ['dragstart', block], ['mouseup', block], ['submit', block]];
+  const HEAR = [['pointermove', dragging], ['click', pick], ['dblclick', again], ['keydown', keys], ['mousedown', block], ['pointerdown', down], ['pointerup', up], ['pointercancel', () => drop(false)], ['blur', (e) => { if (e.target === window) drop(false); }], ['dragstart', block], ['mouseup', block], ['submit', block]];
   function stop() {
     if (!picking) return;
     drop(false); finish(true); picking = false; it = null; spot = ''; hover.remove(); chosen.remove(); line.remove(); document.documentElement.style.cursor = '';

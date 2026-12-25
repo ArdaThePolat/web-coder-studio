@@ -34,9 +34,11 @@ const NOTES = `    function Figures() {
 /** What the model would write next, judged by how the prompt ends. */
 function answer(prompt, grammar) {
   const sys = /system\n([\s\S]*?)<\|im_end\|>/.exec(prompt)[1], said = prompt.slice(prompt.lastIndexOf('<|im_start|>user')), ends = (t) => prompt.endsWith(t);
+  if (ends('New text: ')) return 'A text of its own\n';
   // one chosen part: the same with other words, or another colour
   const part = /The element:\n```jsx\n([\s\S]*?)\n```/.exec(said)?.[1], ask = /\nChange: (.*?)(?:<\||\n|$)/.exec(said)?.[1] || '';
-  if (part && /```jsx\n<[^`]*$/.test(prompt)) { const given = prompt.slice(prompt.lastIndexOf('```jsx\n') + 7), all = /colou?r/.test(ask) ? part : part.replace(/>[^<{]+</, `>Asked: ${ask}<`); return all.startsWith(given) ? all.slice(given.length) : all; }
+  if (part && /```jsx\n<[^`]*$/.test(prompt)) { const given = prompt.slice(prompt.lastIndexOf('```jsx\n') + 7), all = /whole section/.test(ask) ? 'nonsense <<' : /colou?r/.test(ask) ? part : part.replace(/>[^<{]+</, `>Asked: ${ask}<`); return all.startsWith(given) ? all.slice(given.length) : all; }
+  if (part && /```css\n\.edit-\d+ \{\n  $/.test(prompt)) return 'color: rgb(1, 2, 3); }';
   if (part && ends('```css\n')) return /colou?r/.test(ask) ? 'h1, li, .notes button { color: rgb(1, 2, 3); }\n:root { --accent: #123456; }' : '';
   if (/(?:for it|left out\)):\n```css\n$/.test(prompt)) return /Section to add/.test(said) ? '.steps-new { color: teal; }' : '.hero h1 { color: #c2410c; }';
   if (ends('Part: ')) return /colou?r|every/i.test(said.split('Request:')[1]) ? 'STYLE' : 'Hero';

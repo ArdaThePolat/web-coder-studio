@@ -123,8 +123,12 @@ main > section { flex: 1; min-height: 0; display: flex; flex-direction: column; 
 #zoom button { padding: 3px 9px; }
 #zoom-in, #zoom-out { font-size: 15px; line-height: 20px; }
 #zoom-now { min-width: 52px; text-align: center; font-size: 12px; }
-#hand { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 1px; min-height: 38px; padding: 4px 8px; background: var(--raise); border-bottom: 1px solid var(--line); }
-#hand .go { margin-left: auto; }
+/* always as high, whatever it holds: the page below must not move under the mouse */
+#hand { flex: none; display: flex; align-items: center; gap: 1px; height: 39px; overflow-x: auto; scrollbar-width: none; padding: 4px 8px; background: var(--raise); border-bottom: 1px solid var(--line); }
+#hand::-webkit-scrollbar { display: none; }
+#hand > * { flex: none; }
+#hand > span.soft { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#hand .go { margin-left: auto; position: sticky; right: 0; }
 #hand svg { display: block; }
 #hand b, #hand > span { padding: 3px 8px; }
 #hand b { color: var(--pencil); max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

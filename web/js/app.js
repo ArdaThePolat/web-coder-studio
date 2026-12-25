@@ -80,7 +80,8 @@ function showPage(keep = true) {
   drawProblems(); drawVersions();
   code.set(html);
   $('export').disabled = !html;
-  if ($('note-text').value.trim() && !$('note').hidden) noteDraft = { for: $('note').dataset.for, text: $('note-text').value, focus: document.activeElement === $('note-text') };
+  // the panel stays open with what is being written, until its part is found on the new page
+  if (S.editing && S.target && $('note-text').value.trim() && !$('note').hidden) { const mine = writing = { for: $('note').dataset.for, target: S.target }; setTimeout(() => { if (writing === mine) { writing = null; drawNote(); } }, 6000); }
   S.chosen = null; S.spot = null; drawHand(); drawNote();
   if (!html) { viewer.clear(); if (!working()) cover('empty'); return; }
   if (S.held === S.project.id) { viewer.clear(); return cover('held'); }
@@ -185,7 +186,7 @@ function commitTyped(late) {
 /** What a request about the chosen part goes with: enough to find the part again after other changes. */
 function aimAt(m) {
   const s = findScript(page()), own = s && hand.snippet(s.code, window.Babel, m.s), one = m.entry && s && hand.snippet(s.code, window.Babel, m.entry.s);
-  return { name: m.component, s: m.s, jsx: own?.jsx, chart: m.chart, tag: m.tag, classes: m.classes || [], text: m.text, entry: one ? { ...m.entry, jsx: one.jsx } : null };
+  return { name: m.component, s: m.s, jsx: own?.jsx, nth: m.nth, words: m.words, chart: m.chart, tag: m.tag, classes: m.classes || [], text: m.text, entry: one ? { ...m.entry, jsx: one.jsx } : null };
 }
 const nameOf = (t) => say(t.name) + (t.tag ? (t.chart ? ' chart' : NAMES[t.tag] ? ' ' + NAMES[t.tag] : '') : '');
 const tryMove = (m) => { const s = findScript(page()); try { return hand.moveTo(s.code, window.Babel, { start: +m.s, section: String(m.section), nth: +m.nth, of: +m.of, to: { start: +m.to.s, section: String(m.to.section), nth: +m.to.nth }, side: m.side === 'after' ? 'after' : 'before' }); } catch (e) { return { error: 'It cannot go there.' }; } };
@@ -197,15 +198,14 @@ function look({ s, style = {}, height }) {
   else if (Object.keys(plain).length) { if (plain.translate === '0px 0px') plain.translate = null; if (S.chosen && plain.fontSize) S.chosen.style.fontSize = parseFloat(plain.fontSize); applyEdit((c) => hand.setStyle(c, window.Babel, { start: s, style: plain })); }
 }
 // ---- the panel beside the chosen part
-let noteFocus = false, noteDraft = null;      // words not sent yet, while the page is drawn anew under them
+let writing = null;      // { for, target }: a request being written while the page is drawn anew under it
 const growNote = () => { const t = $('note-text'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 110) + 'px'; placeNote(); };
 function drawNote() {
   const t = S.editing && S.tab === 'preview' && S.chosen && S.target, box = $('note'), was = box.dataset.for, now = t ? `${t.name} ${t.s}` : '';
+  if (!t && writing && S.editing && S.tab === 'preview') return;
   box.dataset.for = now;
-  if (was !== now) {
-    const kept = noteDraft?.for === now && noteDraft; if (now) noteDraft = null;
-    $('note-text').value = kept ? kept.text : ''; $('note-one').firstElementChild.checked = true; noteFocus = !!kept?.focus;
-  }
+  if (was !== now && !(now && writing?.for === now)) { $('note-text').value = ''; $('note-one').firstElementChild.checked = true; }
+  writing = null;
   box.hidden = !t; if (!t) return;
   $('note-what').textContent = nameOf(t) + (t.text && !t.chart ? `: ${t.text.slice(0, 60)}` : '');
   $('note-text').placeholder = /^(?:h\d|p|span|a|button|li|strong|em|small)$/.test(t.tag) ? 'Change the colour of this to green' : 'What should be different here?';
@@ -215,14 +215,14 @@ function drawNote() {
 /** Below the part, or above it, or over its lower edge when it fills the view; always inside the viewer. */
 function placeNote() {
   const box = $('note'), p = S.spot && viewer.spot(S.spot); if (box.hidden) return;
-  if (!p) { box.style.visibility = 'hidden'; return; }
-  const w = box.offsetWidth, h = box.offsetHeight, below = p.y + p.h + 14, above = p.y - h - 30;
-  const y = below + h < p.H - 8 ? below : above > 8 ? above : Math.min(p.H - h - 12, Math.max(8, p.y + p.h - h - 14));
-  Object.assign(box.style, { visibility: p.y + p.h < -20 || p.y > p.H + 20 ? 'hidden' : 'visible', left: Math.max(8, Math.min(p.x, p.W - w - 8)) + 'px', top: Math.max(8, y) + 'px' });
-  if (noteFocus && box.style.visibility === 'visible') { noteFocus = false; $('note-text').focus(); }
+  const busy = document.activeElement === $('note-text');       // hidden, it would lose the keyboard
+  if (!p) { if (!writing && !busy) box.style.visibility = 'hidden'; return; }
+  const w = box.offsetWidth, h = box.offsetHeight, below = p.y + p.h + 14, above = p.y - h - 30, right = p.x + p.w + 16, left = p.x - w - 16, side = right + w < p.W - 8 ? right : left > 8 ? left : 0;
+  const y = side ? Math.min(p.y, p.H - h - 60) : below + h < p.H - 8 ? below : above > 8 ? above : Math.min(p.H - h - 60, Math.max(8, p.y + p.h - h - 14)), x = side || p.x + p.w - w;
+  Object.assign(box.style, { visibility: !busy && (p.y + p.h < -20 || p.y > p.H + 20) ? 'hidden' : 'visible', left: Math.max(8, Math.min(x, p.W - w - 8)) + 'px', top: Math.max(8, y) + 'px' });
 }
 $('note').addEventListener('submit', (e) => {
-  e.preventDefault(); const text = $('note-text').value.trim(), t = S.target; if (!text || !t) return;
+  e.preventDefault(); const text = $('note-text').value.trim(), t = (S.chosen && S.target) || writing?.target; if (!text || !t) return;
   if (!ready()) return;
   $('note-text').value = ''; growNote();
   submit(text, { mode: 'build', target: { ...t, one: !!t.entry && $('note-one').firstElementChild.checked }, plot: null, stay: true });
@@ -285,7 +285,7 @@ function lines(to) { const s = document.createElementNS('http://www.w3.org/2000/
 function drawHand() {
   const box = $('hand'), c = S.chosen; box.hidden = !S.editing || S.tab !== 'preview';
   if (box.hidden) return;
-  if (!c) return void fill(box, h('span', { class: 'soft' }, 'Click a part to change it or to say what should be different. Drag it to another place, pull its corner for its size, double-click words to type.'), h('button', { onclick: undo, title: 'Undo (⌘Z)' }, 'Undo'), h('button', { class: 'go', onclick: () => editing(false) }, 'Done'));
+  if (!c) return void fill(box, h('span', { class: 'soft' }, 'Click a part to change it, drag to move it, double-click words to type.'), h('button', { onclick: undo, title: 'Undo (⌘Z)' }, 'Undo'), h('button', { class: 'go', onclick: () => editing(false) }, 'Done'));
   const s = findScript(page()), can = s ? hand.about(s.code, window.Babel, c.s, c.component, c.nth, c.of) : {}, st = c.style || {}, size = st.fontSize || 16;
   const b = (text, title, onclick, more = {}) => h('button', { title, 'aria-label': title, onclick, ...more }, text);
   const tint = (label, key, now) => h('label', { class: 'tint', title: label }, label, h('input', { type: 'color', 'aria-label': label, value: hexOf(now), onchange: (e) => restyle({ [key]: e.target.value }) }));
@@ -426,9 +426,9 @@ async function steps(job, [system, user], lead, parts, temperature = 0.2) {
   prompt += plan.text.trim() + '\n</think>\n\n';
   const got = [];
   for (const part of parts) {
-    const { open, first = '', limit } = typeof part === 'function' ? part(got) : part;
+    const { open, first = '', limit, stop = ['\n```'] } = typeof part === 'function' ? part(got) : part;
     prompt += open + first;
-    const out = await call(job, prompt, { before: first, stop: ['\n```'], limit, temperature });
+    const out = await call(job, prompt, { before: first, stop, limit, temperature });
     if (out.finish === 'length') return null;
     prompt += out.raw; got.push(out.text);
   }
@@ -560,7 +560,7 @@ function made(job, html, label, exact) {
 /** After a change: the part that was chosen meanwhile stays chosen, with what is being written about it; otherwise the changed one. */
 function chooseAgain(next, job) {
   const s = next && findScript(page()), at = s ? hand.find(s.code, window.Babel, { start: next.s, jsx: next.jsx }) : -1;
-  if (at >= 0 && noteDraft) noteDraft.for = `${next.name} ${at}`;
+  if (writing) { if (at >= 0) writing.for = `${next.name} ${at}`; else if (job.spot) writing.for = `${job.spot.component} ${job.spot.s}`; }
   viewer.chosen(at >= 0 ? { s: at, nth: next.nth } : job.spot || null); viewer.edit(true, false);
 }
 /**
@@ -575,9 +575,17 @@ async function changeItem(job, me, target) {
   if (one && root < 0) return false;
   const back = (code) => html.slice(0, s.from) + code + html.slice(s.to), cls = P.freshClass(html), own = one ? `.${cls}:nth-child(${one.k})` : `.${cls}`;
   const jsx = target.jsx, line = jsx.split('\n')[0], first = jsx.includes('\n') ? line + '\n' : /^<[\w.]+/.exec(jsx)[0], request = { html, name: target.name, change: full(me), jsx, text: target.text, data: p.data };
+  const named = one ? hand.addClass(jsx, Babel, { start: 0, name: cls }).code || jsx : jsx;
   const same = (t) => P.seen(t) === P.seen(jsx) && !/\balt\b|aria|label|title|accessib|screen reader/i.test(me.text);
+  // the text of one of several comes from the page's data: there it is changed, for this one
+  const drawn = target.entry?.n > 1 && target.words && /\{[^{}"'`]+\}/.test(jsx);
+  if (drawn && P.isWording(me.text)) {
+    const [text] = await steps(job, P.wording({ html, text: target.text, change: me.text }), 'The new text, in short: ', [{ open: 'New text: ', first: '', limit: 260, stop: ['\n', '<|im_end|>'] }], 0.5) || [], now = text?.trim().replace(/^["“'](.*)["”']$/, '$1');
+    const out = now && now !== target.text ? hand.setText(s.code, Babel, { start, was: target.text, now, nth: target.nth, of: target.entry.n }) : { error: 'x' };
+    if (!out.error) { it.note = 'Each of these has its own words, so only this one was changed.'; job.spot = { s: hand.find(out.code, Babel, { start, jsx }), nth: target.nth, component: target.name }; made(job, back(out.code), me.text, true); return true; }
+  }
   for (const temperature of [0.2, 0.7]) {
-    const got = one ? await steps(job, P.item({ ...request, looks: true }), 'Which properties of this element change, and what are their new values? ', [{ open: '```css\n', limit: 700 }], temperature)
+    const got = one ? await steps(job, P.item({ ...request, jsx: named, looks: true }), 'Which properties of this element change, and what are their new values? ', [{ open: '```css\n', first: `.${cls} {\n  `, limit: 700 }], temperature)
       : await steps(job, P.item(request), 'Only this element changes, and only what the request says: ', [{ open: '```jsx\n', first, limit: Math.max(500, Math.round(jsx.length / 1.5)) },
         ([t]) => ({ open: `\n\`\`\`\n\n${same(t) ? 'The JSX stays the same. The change is made by these CSS rules, with their new values' : 'CSS rules that are new or have new values'} (rules that stay the same are left out):\n\`\`\`css\n`, limit: 700 })], temperature);
     if (!got) continue;
