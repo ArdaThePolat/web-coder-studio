@@ -877,11 +877,16 @@ $('split').addEventListener('pointerdown', (e) => {
 });
 $('split').addEventListener('keydown', (e) => { const d = { ArrowLeft: -20, ArrowRight: 20 }[e.key]; if (d) setChat($('chat').offsetWidth + d); });
 
+/** Undo from the menu: of typing where something is typed, otherwise of the last change to the page. */
+function back(what, f) {
+  const el = document.activeElement;
+  if (el?.matches('textarea, input[type=text]') && document.queryCommandEnabled(what)) document.execCommand(what); else if (el?.tagName === 'IFRAME') viewer.say(what); else f();
+}
 // what the app calls
 window.studio = {
   engine: setEngine, flush,
   pinch: (p) => { if (S.tab === 'preview') viewer.pinch(p); },
-  menu: (id) => ({ new: () => openProject(blank()), attach: () => $('file').click(), settings, preview: () => setTab('preview'), code: () => setTab('code'), data: () => setTab('data'), reload: () => $('reload').click(), pick: () => { setTab('preview'); $('pick').click(); }, present: () => { setTab('preview'); viewer.present(); }, zoomIn: viewer.zoomIn, zoomOut: viewer.zoomOut, zoomFit: viewer.zoomFit, undo, redo })[id]?.() ?? (['standalone', 'source', 'pdf', 'png', 'browser'].includes(id) && doExport(id)),
+  menu: (id) => ({ new: () => openProject(blank()), attach: () => $('file').click(), settings, preview: () => setTab('preview'), code: () => setTab('code'), data: () => setTab('data'), reload: () => $('reload').click(), pick: () => { setTab('preview'); $('pick').click(); }, present: () => { setTab('preview'); viewer.present(); }, zoomIn: viewer.zoomIn, zoomOut: viewer.zoomOut, zoomFit: viewer.zoomFit, undo: () => back('undo', undo), redo: () => back('redo', redo) })[id]?.() ?? (['standalone', 'source', 'pdf', 'png', 'browser'].includes(id) && doExport(id)),
 };
 
 setChat(setting.get('chat', 400));

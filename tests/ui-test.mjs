@@ -175,6 +175,7 @@ const parts = {
     await press('Move down (⌥↓)'); t = await body(); ok('and down again', t.indexOf('Cups sold') > t.indexOf('Typed'), t.slice(0, 80));
     await click('.panel h2'); await press('Bold'); await g.keyboard.press('Backspace'); await wait(900); ok('Delete takes a part away', !(await body()).includes('Cups sold by month\n'), await body());
     await g.keyboard.down('Meta'); await g.keyboard.press('z'); await g.keyboard.up('Meta'); await wait(900); ok('⌘Z in the page brings it back', (await body()).includes('Cups sold'));
+    await g.evaluate(() => window.studio.menu('undo')); await wait(900); const undone = await src(); await g.evaluate(() => window.studio.menu('redo')); await wait(900); ok('the menu undoes and redoes too', undone.includes('Cups sold') && undone !== await src());
     await click('.notes button'); ok('the page’s own buttons rest while it is changed', (await body()).includes('Saved 0 times'));
     await press('Done'); await click('.notes button'); ok('and work again afterwards', (await body()).includes('Saved 1 times'));
     ok('nothing went wrong in the studio', !g.errors.length, g.errors.join());
