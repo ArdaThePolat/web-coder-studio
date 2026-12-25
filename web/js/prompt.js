@@ -5,7 +5,8 @@
 // follow: say in a few words what to change (a plan of limited length), then continue code whose
 // first line is already written. The functions here give each step's words; app.js runs them.
 import { findScript, component, components, titleOf, colourName, topIndent as top } from './page.js';
-import { tablePrompt, facts, shape } from './data.js';
+import { tablePrompt, facts, shape, plainLetters } from './data.js';
+import { colourOf } from './edit.js';
 import { photoPart } from './web.js';
 
 export const SYSTEM = `You design and build polished HTML experiences in React. Turn each brief into the format that best serves its audience and goal: a website or interface, a slide presentation, or an informational page. Follow the requested format when the brief specifies one.
@@ -31,26 +32,36 @@ export const CHARTS = `A React component for charts, DataChart, is already loade
 <DataChart type="bar" data={rows} x="month" y="sales" />
 type: bar, line, area, pie, donut, scatter or radar. data: an array of objects. x: the label key. y: a number key, or several as {["sales", "returns"]}. Optional: stacked, horizontal, height={320}, prefix="$", suffix="%", colors={["#0f766e", "#d97706"]}, agg="sum" or "mean" or "count" to combine rows that share the same x.`;
 
-const pascal = (k) => { const w = String(k).normalize('NFKD').replace(/[^\w ]|_/g, ' ').trim().split(/\s+/).map((x) => (x[0] || '').toUpperCase() + x.slice(1)).join(''); return /^[A-Z]/.test(w) ? w : 'Value' + w; };
+// old: how names were made before letters lost only their marks. Pages saved then still use them
+const pascal = (k, old) => { const w = (old ? String(k).normalize('NFKD') : plainLetters(String(k))).replace(/[^\w ]|_/g, ' ').trim().split(/\s+/).map((x) => (x[0] || '').toUpperCase() + x.slice(1)).join(''); return /^[A-Z]/.test(w) ? w : 'Value' + w; };
 /** The working parts for a table: charts, totals and filters as components without props, ready to place. */
-export function parts(t, many = false) {
-  const { measure, measures, time, groups } = shape(t), own = many ? pascal(t.name) : '', rows = many ? `${t.name}Rows` : 'rows', q = JSON.stringify;
-  const M = measure ? pascal(measure) : 'Rows', count = measure ? '' : ' agg="count"';
-  const chart = (key, type, what) => ({ name: `${own}${M}By${pascal(key)}`, what, jsx: `<DataChart type="${type}" data={useRows(${rows})} x=${q(key)} y=${q(measure || key)}${count} height={300} />` });
+export function parts(t) {
+  // t.own: what tells this table's parts from another's, settled once when it is attached: name() below
+  const { measure, measures, time, groups } = shape(t), own = t.own ?? '', rows = `${t.name}Rows`, q = (v) => `{${JSON.stringify(v)}}`;
+  const M = measure ? pascal(measure, t.old) : 'Rows', count = measure ? '' : ' agg="count"';
+  const chart = (key, type, what) => ({ columns: [key, measure].filter(Boolean), name: `${own}${M}By${pascal(key, t.old)}`, what, jsx: `<DataChart type="${type}" data={useRows(${rows})} x=${q(key)} y=${q(measure || key)}${count} height={300} />` });
   return [
-    ...(measures.length ? measures : [null]).slice(0, 3).map((k) => ({ name: `${own}Total${k ? pascal(k) : 'Rows'}`, what: `a figure with its label${time ? ' and how the latest ' + time + ' compares' : ''}`, jsx: `<DataTotal rows={${rows}}${k ? ` y=${q(k)}` : ''}${time ? ` time=${q(time)}` : ''} />` })),
+    ...(measures.length ? measures : [null]).slice(0, 3).map((k) => ({ columns: [k, time].filter(Boolean), name: `${own}Total${k ? pascal(k, t.old) : 'Rows'}`, what: `a figure with its label${time ? ' and how the latest ' + time + ' compares' : ''}`, jsx: `<DataTotal rows={${rows}}${k ? ` y=${q(k)}` : ''}${time ? ` time=${q(time)}` : ''} />` })),
     time && chart(time, 'line', `a line chart of ${measure || 'rows'} over time`), ...groups.map((g) => chart(g, 'bar', `a bar chart of ${measure || 'rows'} by ${g}`)),
-    ...groups.map((g) => ({ name: `${own}${pascal(g)}Filter`, what: `buttons that filter all charts and totals by ${g}`, jsx: `<DataFilter by=${q(g)} rows={${rows}} />` })),
-  ].filter(Boolean);
+    ...groups.map((g) => ({ columns: [g], name: `${own}${pascal(g, t.old)}Filter`, what: `buttons that filter the charts and totals below by ${g}; place it above them`, jsx: `<DataFilter by=${q(g)} rows={${rows}} />` })),
+  ].filter(Boolean).map((p, i, all) => {      // headings in other scripts can come down to the same name
+    const same = all.slice(0, i).filter((o) => o.name === p.name).length; return same ? { ...p, name: p.name + (same + 1) } : p;
+  });
+}
+/** Give every table its prefix: none for the first, its name for the others. A prefix never changes, so pages keep working. saved: from before prefixes were kept, when two tables both had one. */
+export function name(tables, saved) {
+  const old = saved && tables.every((t) => t.own === undefined);
+  for (const t of tables) if (t.own === undefined) { if (old) t.old = true; t.own = (old && tables.length > 1) || tables.some((o) => o !== t && o.own === '') ? pascal(t.name, t.old) : ''; }
+  return tables;
 }
 /** The same parts as a script for the page: { names, code }. */
 export function partsOf(data, photos) {
-  const tables = Object.values(data), many = tables.length > 1, all = tables.flatMap((t) => parts(t, many));
-  const table = all.length ? `(() => {\n${tables.map((t) => `const ${many ? t.name + 'Rows' : 'rows'} = DATA.${t.name};`).join('\n')}\n${all.map((p) => `window.${p.name} = function ${p.name}() { return ${p.jsx}; };`).join('\n')}\n})();\n` : '';
+  const tables = name(Object.values(data)), all = tables.flatMap((t) => parts(t).map((p) => ({ ...p, table: t.name })));
+  const table = all.length ? `(() => {\n${tables.map((t) => `const ${t.name}Rows = DATA.${t.name} || [];`).join('\n')}\n${all.map((p) => `window.${p.name} = function ${p.name}(own) { return ${p.jsx.replace(/ \/>$/, ' {...own} />')}; };`).join('\n')}\n})();\n` : '';
   const names = all.map((p) => p.name), pics = photoPart(photos);
-  return { names, photo: pics, code: `${table}window.__parts = ${JSON.stringify([...names, 'Photo'])};` };
+  return { names, photo: pics, tables: tables.map((t) => ({ name: t.name, needs: Object.fromEntries(all.filter((p) => p.table === t.name).map((p) => [p.name, p.columns])) })), code: `${table}window.__parts = ${JSON.stringify([...names, 'Photo'])};` };
 }
-const given = (t, many) => `Findings from ${t.file}, already worked out. Use these figures exactly as they are, and no others. No currency is known, so write none unless the request names it:\n${facts(t).map((f) => '- ' + f).join('\n')}\n\nA script of the page has loaded these finished components. Place each one you need inside your own cards and sections, without props and without defining it:\n${parts(t, many).map((p) => `<${p.name} /> ${p.what}`).join('\n')}`;
+const given = (t) => `Findings from ${t.file}. Use these figures exactly as they are, and no others, and call something the highest or lowest only where this list does. Write for the reader of the page: not about this list, or about how figures were supplied. No currency is known, so write none unless the request names it:\n${facts(t).map((f) => '- ' + f).join('\n')}\n\nA script of the page has loaded these finished components. Place each one you need inside your own cards and sections, without props and without defining it:\n${parts(t).map((p) => `<${p.name} /> ${p.what}`).join('\n')}`;
 
 const COMPACT = 'Keep the page compact: at most five sections that fit about two screens, and short CSS (under 90 rules) with shared classes instead of a class for every element.';
 
@@ -58,13 +69,13 @@ const COMPACT = 'Keep the page compact: at most five sections that fit about two
 export function brief({ text, data = {}, style = '', charts = true, compact = false }) {
   const tables = Object.values(data);
   return [[SYSTEM, (charts && !tables.length) || text.includes('<DataChart') ? CHARTS : '', style && 'House style for every page:\n' + style].filter(Boolean).join('\n\n'),
-    [text, compact ? COMPACT : '', ...tables.map((t) => given(t, tables.length > 1))].filter(Boolean).join('\n\n')];
+    [text, compact ? COMPACT : '', ...name(tables).map(given)].filter(Boolean).join('\n\n')];
 }
 
 /** How the plan of a new page begins and ends when data is attached: left alone, the model makes up rows, adds them up in its head and draws its own charts. */
 export const lead = ({ data = {} }) => (Object.keys(data).length ? 'The figures are worked out already and the charts, totals and filters exist as components, so this page needs no calculations and no chart code. My work is the layout, the headline, the short texts around the figures, and the look. ' : '');
 export function decided({ data = {} }) {
-  const tables = Object.values(data), all = tables.flatMap((t) => parts(t, tables.length > 1));
+  const tables = Object.values(data), all = name(tables).flatMap(parts);
   return `\n\nDecided: I place ${all.map((p) => `<${p.name} />`).join(', ')} in my sections, define no chart, total or filter myself, and write figures only as they are given. Each section is its own component; App only puts them in order.`;
 }
 
@@ -184,7 +195,20 @@ function around(html, name, code) {
   });
   return used.length ? `Already defined elsewhere in the page, in reach of this component. Use them; do not define them again:\n${used.join('\n')}` : '';
 }
-const extras = (text, data) => [/DataChart|chart|graph|plot/i.test(text) ? CHARTS : '', ...Object.values(data).filter((t) => /DataChart|chart|graph|plot|data/i.test(text) || text.includes('DATA.' + t.name)).map(tablePrompt)];
+// the figures come worked out here too: given only the rows, the model adds them up by itself, and wrong
+const extras = (text, data) => { const tables = name(Object.values(data)); return [/DataChart|chart|graph|plot/i.test(text) && (!tables.length || text.includes('<DataChart')) ? CHARTS : '', ...tables.map(given), ...tables.filter((t) => text.includes('DATA.' + t.name)).map(tablePrompt)]; };
+
+/** Figures in the page's words that are neither in the data, nor worked out from it here, nor asked for, nor there before. */
+export function strange(html, before, data, request) {
+  const tables = Object.values(data); if (!tables.length) return [];
+  const code = (h) => (findScript(h)?.code || '').replace(/\s[\w-]+=(?:"[^"]*"|'[^']*'|\{\{[^{}]*\}\}|\{[^{}]*\})/g, ' ').replace(/\/\/[^\n]*|https?:[^\s"'<]+/g, ' ');
+  const figures = (t) => [...t.matchAll(/(?<![\w#.,-]|[*/] )(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?![\w-]|[.,]\d)/g)].map((m) => m[0]), value = (s) => parseFloat(s.replace(/,/g, ''));
+  const known = new Set(figures([tables.flatMap(facts).join(' '), request].join(' ')).map(value));
+  for (const t of tables) { known.add(t.rows.length); for (const r of t.rows) for (const v of Object.values(r)) if (typeof v === 'number') known.add(v); }
+  const list = [...known], had = new Set(before ? figures(code(before)) : []);
+  // small numbers count things on the page, and years are dates
+  return [...new Set(figures(code(html)))].filter((s) => { const v = value(s), digits = (s.split('.')[1] || '').length; return s.replace(/\D/g, '').length > 2 && !(digits === 0 && v >= 1900 && v <= 2100) && !had.has(s) && !list.some((k) => Math.abs(k - v) <= 0.5 / 10 ** digits); });
+}
 
 const PART = 'You edit React pages. You get one component of a page, the CSS rules it uses, and a change to make. Return the complete new version of that component in one ```jsx block, then in one ```css block only the rules that are new or different. Keep the component\'s name, its props and everything the change does not mention.';
 /** Change one component: [system, user]. */
@@ -193,6 +217,61 @@ export function part({ html, name, change, picked, data = {} }) {
   return [PART, [`Component ${name} of the page "${titleOf(html)}":\n\`\`\`jsx\n${code}\n\`\`\``, around(html, name, code), `CSS it uses:\n\`\`\`css\n${cssFor(html, code)}\n\`\`\``, ...extras(change + code, data),
     picked ? `The change is about this element: <${picked.tag}${picked.classes.length ? ` className="${picked.classes.join(' ')}"` : ''}>${picked.text ? ` with the text "${picked.text}"` : ''}.` : '', `Change: ${change}`].filter(Boolean).join('\n\n')];
 }
+
+const ITEM = 'You edit one element of a React page. You get the element, the section it stands in, the CSS rules for it, and a change to make. Return the complete new version of that element in one ```jsx block, then in one ```css block only the rules that are new or different. Only this element changes. Keep its handlers, its values in braces and everything the change does not mention.';
+/** Change one element: [system, user]. looks: its JSX stays, only rules are asked for. */
+export function item({ html, name, change, jsx, text = '', data = {}, looks = false }) {
+  const code = component(html, name)?.code || '';
+  return [looks ? 'You restyle one element of a web page. You get the element, the CSS rules for it, and a change to make. Return in one ```css block only the rules that are new or different for this element. Do not repeat rules that stay the same.' : ITEM,
+    [!looks && code.length < 7000 && code.trim() !== jsx && `The section it stands in, component ${name}, which stays as it is:\n\`\`\`jsx\n${code}\n\`\`\``, `CSS it uses:\n\`\`\`css\n${cssFor(html, jsx, 6000)}\n\`\`\``, ...extras(change + jsx, data),
+      `The element:\n\`\`\`jsx\n${jsx}\n\`\`\``, text && `On the page it reads: "${text}"`, `Change: ${change}`].filter(Boolean).join('\n\n')];
+}
+/** New words for one text of the page: [system, user]. */
+export const wording = ({ html, text, change }) => ['You write the texts of web pages. You get one text of a page and what should be different about it. Answer with the new text only, about as long as the old one unless the request says otherwise: no quotation marks, no explanation. Keep its facts.', `The page: "${titleOf(html)}".\n\nThe text: ${text}\n\nChange: ${change}`];
+/** Requests about what a text says, not about how it looks. */
+export const isWording = (t) => /\b(?:re-?writ\w*|write|re-?word\w*|(?:re-?)?phras\w*|say (?:this|it|that)|sentences?|wording|friendl\w*|formal\w*|translat\w*|simpl(?:er|ify|y put)|short(?:er|en)|longer|catch(?:y|ier)|punch(?:y|ier)|spelling|typos?|grammar)\b/i.test(t) && !/colou?r|background|font|size|big|large|small|bold|italic|underlin|align|cent(?:er|re)|spac|border|corner|dark|light|upper-?case|lower-?case|capital|shadow|hid(?:e|den)|show|animat|wrap|glow|stand out|move|position|column|row\b/i.test(t) && !colourOf(t);
+/** What a request sets free: something is to go, or something else is to happen on a click. */
+export const frees = (t) => ({ less: /\b(?:remove|delete|drop|without|take (?:away|out|off)|get rid of|no more|leave out|hide)\b/i.test(t), does: /\b(?:click\w*|press\w*|open\w*|link\w*|scroll\w*|submit\w*|go(?:es)? to|jump\w*|when)\b/i.test(t) });
+/**
+ * Rules for one element only: `own` is a selector that no other element has. Each rule holds for the
+ * element itself and for what is inside it, wherever in the rule's selector they stand. Variables set
+ * for the whole page are set for the element.
+ */
+export function onlyFor(own, rules, html = '') {
+  const fixed = new Set([...html.matchAll(/className="([^"]*)"/g)].flatMap((m) => m[1].split(/\s+/)));
+  const outside = (s) => { const out = ['']; let depth = 0; for (const c of s) { if (/[([]/.test(c)) depth++; else if (/[)\]]/.test(c)) depth--; if (c === ',' && !depth) out.push(''); else out[out.length - 1] += c; } return out.map((x) => x.trim()).filter(Boolean); };
+  const scope = (sel) => {
+    if (/^(?::root|html|body|#root|\*)$/.test(sel)) return [own];
+    const parts = sel.match(/(?:\[[^\]]*\]|\([^)]*\)|[^\s>+~[(])+|\s*[>+~]\s*|\s+/g) || [sel];
+    // .hero .title → the title itself inside a hero, the hero itself, or either inside the element
+    // h1 + p with the h1 chosen would be the paragraph after it: from the marked place on, only downwards
+    const at = parts.map((p, i) => (/^\s*[>+~]?\s*$/.test(p) || parts.slice(i).some((x) => /^\s*[+~]\s*$/.test(x)) ? -1 : i)).filter((i) => i >= 0);
+    const mark = (p) => p.replace(/^((?:[\w-]+|\*)?(?:[.#][\w-]+|\[[^\]]*\])*)/, `$1${own}`), last = parts.at(-1);
+    // the model may name a place around it that it is not in: the element is known without. A class the
+    // page only has at times (dark, open) is a condition, and stays
+    const bare = parts.length > 1 && !/[+~:]/.test(parts.slice(0, -1).join('')) && [...parts.slice(0, -1).join('').matchAll(/\.([\w-]+)/g)].every((m) => fixed.has(m[1])) ? [mark(last)] : [];
+    return [...bare, ...at.map((i) => parts.map((p, j) => (j === i ? mark(p) : p)).join('')), `${own} ${sel}`];
+  };
+  // an animation gets a name of its own, or it would be another one for the rest of the page
+  const list = rulesOf(rules).filter((r) => !r.sel.startsWith('@') || /^@(?:-webkit-)?keyframes\b/.test(r.sel)), names = list.map((r) => /^@\S+\s+([\w-]+)/.exec(r.sel)?.[1]).filter(Boolean), tail = own.replace(/\W+/g, '-');
+  const called = (t) => names.reduce((x, n) => x.replace(new RegExp(`(?<![\\w-])${n}(?![\\w-])`, 'g'), n + tail), t);
+  return print(list.map((r) => (r.sel.startsWith('@') ? { ...r, sel: called(r.sel) } : { ...r, body: r.body.replace(/(animation(?:-name)?\s*:)([^;]*)/g, (_, a, b) => a + called(b)), sel: [...new Set(outside(r.sel).flatMap(scope))].join(', ') })));
+}
+/** Which of the styles set on the element itself these rules would like to change: 'color' for a rule with color. */
+export const clash = (rules, styles) => { const set = new Set([...rules.matchAll(/([\w-]+)\s*:/g)].map((m) => m[1].replace(/-(\w)/g, (_, c) => c.toUpperCase()))); return styles.filter((k) => set.has(k) || (/^background/.test(k) && set.has('background')) || (/^font/.test(k) && set.has('font')) || (/^border/.test(k) && set.has('border')) || (/^(padding|margin)/.test(k) && set.has(/^[a-z]+/.exec(k)[0]))); };
+/** The same rules, said so that they hold against a style on the element itself. */
+export const firmly = (rules) => rules.replace(/([^;{}]+:[^;{}]+?)(\s*!important)?\s*;/g, '$1 !important;');
+/** Of these rules, those that can touch something in the element: one about a class that only stands elsewhere on the page changes nothing here. */
+export function within(rules, jsx, html) {
+  if (/<[A-Z]/.test(jsx)) return rules;       // what a component draws is not seen here
+  const fixed = new Set([...html.matchAll(/className="([^"]*)"/g)].flatMap((m) => m[1].split(/\s+/)));
+  const here = (sel) => [...(sel.trim().split(/[\s>+~]+/).at(-1).matchAll(/\.([\w-]+)/g))].every(([, c]) => !fixed.has(c) || new RegExp(`(?<![\\w-])${c}(?![\\w-])`).test(jsx));
+  return print(rulesOf(rules).map((r) => (r.sel.startsWith('@') ? r : { ...r, sel: r.sel.split(/,(?![^(]*\))/).filter(here).join(',') })).filter((r) => r.sel));
+}
+/** Rules with a class the page does not have yet: they cannot reach anything that is there. */
+export const newcomers = (html, rules) => { const known = new Set([...css(html).matchAll(/\.([\w-]+)/g)].map((m) => m[1])); return print(rulesOf(rules).filter((r) => /keyframes/.test(r.sel) || r.sel.split(',').every((s) => [...s.matchAll(/\.([\w-]+)/g)].some((m) => !known.has(m[1]))))); };
+/** A class for an element that no other has yet. */
+export const freshClass = (html) => { let n = 1; while (html.includes(`edit-${n}`)) n++; return `edit-${n}`; };
 
 const LOOK = 'You restyle web pages. You get the CSS of a page and a change to make. Return in one ```css block only the rules that are new or different: change the variables in :root when that is enough. Do not repeat rules that stay the same.';
 /** Change the look of the whole page: [system, user]. */
@@ -232,11 +311,48 @@ function withoutCopies(code, old, have) {
 }
 
 const LOOKS = /colou?r|size|big|small|large|tall|wide|narrow|thin|thick|bold|font|space|spac|padd|margin|gap|background|dark|light|bright|left|right|cent|align|layout|border|round|corner|shadow|grid|column|row|hide|position|move|style|design|look|highlight|under|over|beside|next to/i;
+export const isLooks = (t) => LOOKS.test(t);
 /** Rules for a change of words only: those for classes the page does not have yet. The rest was not asked for. */
 export function onlyNew(html, rules, change) {
   if (LOOKS.test(change)) return rules;
   const known = new Set([...css(html).matchAll(/\.([\w-]+)/g)].map((m) => m[1]));
   return print(rulesOf(rules).filter((r) => [...r.sel.matchAll(/\.([\w-]+)/g)].some((m) => !known.has(m[1]))));
+}
+
+/** A section as it is seen: without what only shows in the code. A change of nothing else is no change. */
+export const seen = (jsx) => jsx.replace(/\{\/\*[\s\S]*?\*\/\}|\/\*[\s\S]*?\*\/|(?<![:"'])\/\/[^\n]*/g, '').replace(/\s(?:aria-[\w-]+|role|title|alt|id|key|data-[\w-]+)=(?:"[^"]*"|'[^']*'|\{[^{}]*\})/g, '').replace(/[\s;]/g, '');
+
+/** Words of the request with letters English does not have, put right where the model misspelled them: Kadıkōy → Kadıköy. */
+export function spell(html, request, before = '') {
+  const WORD = /\p{L}[\p{L}\p{M}]{3,}/gu, words = (t) => new Set(t.match(WORD) || []), plain = (w) => plainLetters(w).toLowerCase(), foreign = (w) => /[^\x00-\x7f]/.test(w);
+  const asked = words(request), had = words(before), next = (t, w) => [...t.matchAll(new RegExp(`(?:([\\p{L}\\p{M}]{3,})\\s+)?(?<![\\p{L}\\p{M}])${w}(?![\\p{L}\\p{M}])(?:\\s+([\\p{L}\\p{M}]{3,}))?`, 'gu'))].flatMap((m) => [m[1], m[2]]).filter(Boolean).map(plain);
+  const oneOff = (a, b) => a.length === b.length && [...a].filter((c, i) => c !== b[i]).length === 1;
+  for (const w of asked) {
+    if (!foreign(w)) continue;
+    const missing = !words(html).has(w), beside = next(request, w);
+    for (const x of words(html)) {
+      if (asked.has(x) || x[0] !== w[0]) continue;
+      // the same letters with other marks; or one other letter, beside the same word as in the request
+      const wrong = plain(x) === plain(w) ? foreign(x) || (missing && !had.has(x)) : missing && !had.has(x) && oneOff(plain(x), plain(w)) && next(html, x).some((n) => beside.includes(n));
+      // addresses and file names stay as they are
+      if (wrong) html = html.replace(new RegExp(`(?<![\\p{L}\\p{M}\\d/@._%=-])${x}(?![\\p{L}\\p{M}\\d/@_%-]|\\.\\w)`, 'gu'), w);
+    }
+  }
+  return html;
+}
+
+/** Names of the request, by their letters, that are nowhere on the page: a small model does not know how to spell them. */
+export const lost = (html, request) => [...new Set(request.match(/\p{Lu}[\p{L}\p{M}]{3,}/gu) || [])].filter((w) => /[^\x00-\x7f]/.test(w) && !html.toLowerCase().includes(w.toLowerCase())).slice(0, 3);
+
+/**
+ * Of the rules a reply holds, those the page does not have word for word. What was only hinted at
+ * ("...") goes, and so does a value with a variable nobody has set, unless its name is a colour.
+ */
+export function newRules(html, rules) {
+  const key = (r) => (r.at + r.sel + r.body).replace(/[\s;]/g, ''), have = new Set(rulesOf(css(html)).map(key)), set = new Set([...(css(html) + rules).matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
+  const value = (d) => d.replace(/var\((--[\w-]+)\)/g, (all, n) => (set.has(n) ? all : colourOf(n) || '...'));
+  const real = (r) => (r.sel.startsWith('@') ? r : { ...r, body: r.body.split(';').map(value).filter((d) => /:/.test(d) && !/\.\.\.|…/.test(d)).map((d) => d.trim() + ';').join(' ') });
+  return print(rulesOf(rules).map(real).filter((r) => r.body && !have.has(key(r))));
 }
 
 /** Put a changed component back. Null when the reply does not hold it. */
@@ -275,5 +391,12 @@ export function applyAdd(html, jsx, rules, change) {
   return { name, html: addCss(html.slice(0, start) + indent(code, topIndent(html)) + '\n\n' + html.slice(start, app.from) + lines.join('\n') + html.slice(app.to), rules, name) };
 }
 
+/** How an answer is begun: left to itself the model plans a page, in the answer. */
+export const ANSWER = '<think>\nThis is a question, not a request to build anything. I answer it directly in a few short sentences, without code.\n</think>\n\nShort answer: ';
 /** A question, answered in words. */
-export const askSystem = (html, data) => `You are a helpful assistant for planning and improving web pages, slide decks and charts. Answer in plain language, short and concrete, without code unless asked. ${html ? `The person is working on the page "${titleOf(html)}". Its sections: ${components(html).filter((n) => n !== 'App').map((n) => `${n} (${visible(component(html, n).code) || 'no text'})`).join('; ')}.` : 'There is no page yet.'}${Object.values(data).map((t) => '\n\n' + tablePrompt(t)).join('')}`;
+export const askSystem = (html, data, question = '') => `You are a helpful assistant for planning and improving web pages, slide decks and charts. Answer in plain language, short and concrete, without code unless asked. At most 100 words. ${html ? `The person is working on the page "${titleOf(html)}". Its sections: ${components(html).filter((n) => n !== 'App').map((n) => `${n} (${visible(component(html, n).code) || 'no text'})`).join('; ')}.` : 'There is no page yet.'}${Object.values(data).map((t) => `
+
+What ${t.file} says, worked out already. Answer questions about it only from these lines, and say so when they do not tell. No currency is known:
+${facts(t).map((f) => '- ' + f).join('\n')}`).join('')}${/online|publish|shar|host|upload|deploy|export|send|domain|\bsee it\b|\blive\b/i.test(question) ? `
+
+The app, Web Coder Studio, runs on the person’s own computer. To put the page online or share it: 1. Press Export and choose Standalone page: it saves one HTML file. 2. Rename the file to index.html. 3. Drop it on a host for plain files, such as Netlify Drop, Cloudflare Pages or GitHub Pages. 4. Share the address the host gives. A form on the page sends nothing until a form service is connected.` : ''}`;

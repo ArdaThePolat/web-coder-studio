@@ -28,11 +28,20 @@ final class WebFiles: NSObject, WKURLSchemeHandler {
     func webView(_ w: WKWebView, stop t: WKURLSchemeTask) {}
 }
 
+/// A page read for the Web switch may move to another address on the internet, not to one on this network.
+final class Redirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ s: URLSession, task: URLSessionTask, willPerformHTTPRedirection r: HTTPURLResponse, newRequest q: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        let h = (q.url?.host ?? "").lowercased()
+        let near = !h.contains(".") || h.contains(":") || h.range(of: #"^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|0\.)|\.(local|internal|localhost|lan|home|corp|arpa)\.?$|^localhost\.$"#, options: .regularExpression) != nil
+        completionHandler(near && h != task.originalRequest?.url?.host ? nil : q)
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithReply, WKUIDelegate, WKNavigationDelegate, NSWindowDelegate {
     let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent(appName)
     lazy var projects = support.appendingPathComponent("projects")
     lazy var engine = Engine(support: support)
-    var window: NSWindow!, web: WKWebView!, activity: NSObjectProtocol?, pinches: Any?
+    var window: NSWindow!, web: WKWebView!, activity: NSObjectProtocol?, pinches: Any?, glides: Any?, zoomed = false, ended: DispatchSourceSignal?
 
     func applicationDidFinishLaunching(_ n: Notification) {
         try? FileManager.default.createDirectory(at: projects, withIntermediateDirectories: true)
@@ -49,14 +58,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         window.contentView = web; window.delegate = self; window.isReleasedWhenClosed = false
         window.center(); window.setFrameAutosaveName("main")
         menu()
-        pinches = watchPinches(over: web) { [weak self] by, at in self?.call("pinch", ["by": by, "x": at.x, "y": at.y]) }
+        watchFingers()
         engine.onChange = { [weak self] s in self?.call("engine", s) }
         web.load(URLRequest(url: URL(string: "studio://app/index.html")!))
         window.makeKeyAndOrderFront(nil)
         engine.start()
+        // asked to stop from outside: end as usual, or the model server would stay behind
+        signal(SIGTERM, SIG_IGN)
+        ended = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        // from the run loop, not from this queue: the time limit in applicationShouldTerminate needs the queue
+        ended?.setEventHandler { [weak self] in self?.told = true; RunLoop.main.perform { NSApp.terminate(nil) } }
+        ended?.resume()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ a: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ n: Notification) { engine.quit() }
+    var told = false
+    /// Closing in the middle of a page is asked about; what the interface has not saved yet is saved first.
+    func applicationShouldTerminate(_ a: NSApplication) -> NSApplication.TerminateReply {
+        if activity != nil && !told {
+            window.makeKeyAndOrderFront(nil)
+            let q = NSAlert(); q.messageText = "The model is still writing."
+            q.informativeText = "If you quit now, finished sections of a new page are kept, and requests that wait are lost."
+            q.addButton(withTitle: "Keep Writing"); q.addButton(withTitle: "Quit")
+            if q.runModal() == .alertFirstButtonReturn { return .terminateCancel }
+        }
+        var done = false
+        let quit = { if !done { done = true; a.reply(toApplicationShouldTerminate: true) } }
+        web.callAsyncJavaScript("await window.studio?.flush()", arguments: [:], in: nil, in: .page) { _ in quit() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: quit)       // a page that hangs must not keep the app open
+        return .terminateLater
+    }
+    func windowShouldClose(_ w: NSWindow) -> Bool { NSApp.terminate(nil); return false }
+
+    /// Two fingers on the trackpad: pinches, and the glide after a slide.
+    func watchFingers() {
+        pinches = watchPinches(over: web) { [weak self] by, at in self?.call("pinch", ["by": by, "x": at.x, "y": at.y]) }
+        glides = watchGlides(over: web) { [weak self] by, first in if self?.zoomed == true { self?.call("glide", ["x": by.x, "y": by.y, "first": first]) } }
+    }
 
     /// window.studio.<name>(value) in the page
     func call(_ name: String, _ value: Any) {
@@ -94,6 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         case "browser":
             let f = FileManager.default.temporaryDirectory.appendingPathComponent("\(appName) preview.html")
             do { try text.write(to: f, atomically: true, encoding: .utf8); NSWorkspace.shared.open(f); reply(true, nil) } catch { reply(nil, error.localizedDescription) }
+        case "zoomed": zoomed = b["on"] as? Bool == true; reply(true, nil)
         case "copy": NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string); reply(true, nil)
         case "link": if let u = URL(string: text), ["http", "https"].contains(u.scheme ?? "") { NSWorkspace.shared.open(u) }; reply(true, nil)
         case "fetch": fetch(text, reply)
@@ -106,7 +145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let c = URLSessionConfiguration.ephemeral
         c.httpCookieStorage = nil; c.urlCache = nil; c.timeoutIntervalForRequest = 12; c.timeoutIntervalForResource = 20
         c.httpAdditionalHeaders = ["User-Agent": "WebCoderStudio/0.1 (desktop app; reads pages its user asks for)", "Accept-Language": "en"]
-        return URLSession(configuration: c)
+        return URLSession(configuration: c, delegate: Redirects(), delegateQueue: nil)
     }()
     func fetch(_ address: String, _ reply: @escaping (Any?, String?) -> Void) {
         guard let u = URL(string: address), ["http", "https"].contains(u.scheme ?? "") else { return reply(nil, "not a web address") }
@@ -168,9 +207,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         add("File", [own("New Page", "new", "n"), own("Attach Data…", "attach", "o"), .separator(),
                      own("Save Standalone Page…", "standalone", "s"), own("Save Source HTML…", "source", "s", [.command, .shift]), own("Export PDF…", "pdf", "e"), own("Export Picture…", "png", "e", [.command, .shift]),
                      .separator(), own("Open in Browser", "browser", "b"), sys("Show Project Files", #selector(showFiles)), .separator(), sys("Close", #selector(NSWindow.performClose(_:)), "w")])
-        add("Edit", [sys("Undo", Selector(("undo:")), "z"), sys("Redo", Selector(("redo:")), "z", [.command, .shift]), .separator(), sys("Cut", #selector(NSText.cut(_:)), "x"),
+        add("Edit", [own("Undo", "undo", "z"), own("Redo", "redo", "z", [.command, .shift])       /* the page knows whether typing or an edit is undone */, .separator(), sys("Cut", #selector(NSText.cut(_:)), "x"),
                      sys("Copy", #selector(NSText.copy(_:)), "c"), sys("Paste", #selector(NSText.paste(_:)), "v"), sys("Select All", #selector(NSText.selectAll(_:)), "a")])
-        var view = [own("Preview", "preview", "1"), own("Code", "code", "2"), own("Data", "data", "3"), .separator(), own("Zoom In", "zoomIn", "+"), own("Zoom Out", "zoomOut", "-"), own("Fit to Window", "zoomFit", "0"), .separator(), own("Reload Page", "reload", "r"), own("Point at Something", "pick", "p", [.command, .shift]), own("Present Full Screen", "present", "f", [.command, .shift])]
+        var view = [own("Preview", "preview", "1"), own("Code", "code", "2"), own("Data", "data", "3"), .separator(), own("Zoom In", "zoomIn", "+"), own("Zoom Out", "zoomOut", "-"), own("Fit to Window", "zoomFit", "0"), .separator(), own("Reload Page", "reload", "r"), own("Edit by Hand", "pick", "p", [.command, .shift]), own("Present Full Screen", "present", "f", [.command, .shift])]
         let plus = own("Zoom In", "zoomIn", "="); plus.isHidden = true; plus.allowsKeyEquivalentWhenHidden = true; view.append(plus)      // ⌘+ without shift
         if devWeb != nil { let r = sys("Reload Interface (dev)", #selector(reloadApp), "r", [.command, .option]); r.target = self; view += [.separator(), r] }
         add("View", view)

@@ -21,18 +21,20 @@
     <button id="settings-open" aria-label="Settings" title="Settings (⌘,)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M1.5 4.5h7M12.5 4.5h2M1.5 11.5h2M7.5 11.5h7"/><circle cx="10.5" cy="4.5" r="2"/><circle cx="5.5" cy="11.5" r="2"/></svg></button>
   </header>
   <div id="projects" class="pop" hidden></div>
-  <div id="messages" aria-live="polite"></div>
+  <div id="messages"></div>
   <div id="engine" hidden></div>
+  <div id="queue" hidden></div>
   <form id="composer">
     <div id="chips"></div>
     <textarea id="ask" rows="3" aria-label="Your request"></textarea>
     <div class="row">
-      <button type="button" id="attach" title="Attach a CSV or JSON file (or drop it anywhere)">Attach data</button>
+      <button type="button" id="attach" title="Attach a CSV or JSON file, or pictures of your own (or drop them anywhere)">Attach</button>
       <button type="button" id="web" aria-pressed="false" title="Let it look up facts and photos on the web">Web</button>
-      <input type="file" id="file" accept=".csv,.tsv,.json,.txt" multiple hidden>
+      <input type="file" id="file" accept=".csv,.tsv,.json,.txt,image/*" multiple hidden>
+      <input type="file" id="picture" accept="image/*" hidden>
       <div class="seg" role="radiogroup" aria-label="What to do with the request">
-        <button type="button" role="radio" data-mode="build" aria-checked="true" title="Make or change the page">Build</button>
-        <button type="button" role="radio" data-mode="ask" aria-checked="false" title="Get an answer in words; the page stays as it is">Ask</button>
+        <button type="button" role="radio" data-mode="build" aria-checked="true" title="Make or change the page">Page</button>
+        <button type="button" role="radio" data-mode="ask" aria-checked="false" title="Get an answer in words; the page stays as it is">Question</button>
       </div>
       <button id="send" class="go">Build</button>
     </div>
@@ -53,7 +55,7 @@
         <button role="radio" data-width="768" aria-checked="false" title="768 px wide">Tablet</button>
         <button role="radio" data-width="390" aria-checked="false" title="390 px wide">Phone</button>
       </div>
-      <button id="pick" aria-pressed="false" title="Click a part of the page to change only that part (⇧⌘P)">Point</button>
+      <button id="pick" aria-pressed="false" title="Change the page by hand: click a part, double-click text (⇧⌘P)">Edit</button>
       <button id="colours" aria-haspopup="true" aria-expanded="false" title="Change the page's colours by hand">Colours</button>
       <button id="reload" title="Reload the page (⌘R)">Reload</button>
       <button id="present" title="Full screen (⇧⌘F)">Present</button>
@@ -68,9 +70,11 @@
     <div id="export-list" class="pop right" hidden></div>
   </header>
   <section id="tab-preview" role="tabpanel" aria-label="Preview">
+    <div id="hand" role="toolbar" aria-label="Change the chosen part" hidden></div>
     <div id="stage">
-      <div id="pan"><div id="sheet"></div></div>
+      <div id="pan"><div id="room"><div id="sheet"></div></div></div>
       <div id="cover"></div>
+      <form id="note" hidden aria-label="Ask for a change of the chosen part"><b id="note-what"></b><textarea id="note-text" rows="1" aria-label="What should change here"></textarea><label id="note-one"><input type="checkbox" checked><span></span></label><button type="submit" class="go">Send</button></form>
       <div id="zoom" role="group" aria-label="Zoom"><button id="zoom-out" aria-label="Zoom out" title="Zoom out (⌘−)">−</button><button id="zoom-now" class="num"></button><button id="zoom-in" aria-label="Zoom in" title="Zoom in (⌘+)">+</button></div>
     </div>
     <div id="problems" hidden></div>
@@ -83,5 +87,6 @@
 </main>
 <dialog id="settings"></dialog>
 <div id="toast" role="status"></div>
+<div id="said" role="status"></div>
 </body>
 </html>

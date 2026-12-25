@@ -34,6 +34,12 @@ const NOTES = `    function Figures() {
 /** What the model would write next, judged by how the prompt ends. */
 function answer(prompt, grammar) {
   const sys = /system\n([\s\S]*?)<\|im_end\|>/.exec(prompt)[1], said = prompt.slice(prompt.lastIndexOf('<|im_start|>user')), ends = (t) => prompt.endsWith(t);
+  if (ends('New text: "')) return 'A text of its own"';
+  // one chosen part: the same with other words, or another colour
+  const part = /The element:\n```jsx\n([\s\S]*?)\n```/.exec(said)?.[1], ask = /\nChange: (.*?)(?:<\||\n|$)/.exec(said)?.[1] || '';
+  if (part && /```jsx\n<[^`]*$/.test(prompt)) { const given = prompt.slice(prompt.lastIndexOf('```jsx\n') + 7), all = /whole section/.test(ask) ? 'nonsense <<' : /colou?r/.test(ask) ? part : part.replace(/>[^<{]+</, `>Asked: ${ask}<`); return all.startsWith(given) ? all.slice(given.length) : all; }
+  if (part && /```css\n\.edit-\d+ \{\n  $/.test(prompt)) return 'color: rgb(1, 2, 3); }';
+  if (part && ends('```css\n')) return /colou?r/.test(ask) ? 'h1, li, .notes button { color: rgb(1, 2, 3); }\n:root { --accent: #123456; }' : '';
   if (/(?:for it|left out\)):\n```css\n$/.test(prompt)) return /Section to add/.test(said) ? '.steps-new { color: teal; }' : '.hero h1 { color: #c2410c; }';
   if (ends('Part: ')) return /colou?r|every/i.test(said.split('Request:')[1]) ? 'STYLE' : 'Hero';
   if (grammar?.includes('FACT')) return /photo/.test(said) ? 'FACT: tides\nPHOTO: harbour at dawn\n' : 'NONE';
@@ -49,7 +55,7 @@ function answer(prompt, grammar) {
   // with data the page is made in two halves, the second begun by the studio
   if (/<DataChart type="bar" \{\.\.\.\{ data, yKey \}\} \/>;\n    \}\n\n$/.test(prompt)) return NOTES;
   // with photos too: this page places one
-  if (/<Photo n=\{1\} \/>[^\n]*\n\n    function Header\(\) \{\n      return \(\n$/.test(prompt)) return `        <header><Photo n={1} /><small>${/\[1\] (.+)/.exec(said)[1]}</small></header>\n      );\n    }\n\n` + PAGE.slice(PAGE.indexOf('    const months')).replace('<Hero />', '<Header />').replace(/    function Hero[\s\S]*?\n    }\n/, '');
+  if (/<Photo n=\{1\} \/>[^\n]*\n\n    function Header\(\) \{\n      return \(\n$/.test(prompt)) return `        <header><Photo n={1} /><small>${/\[1\] (.+)/.exec(said)?.[1] || ''}</small></header>\n      );\n    }\n\n` + PAGE.slice(PAGE.indexOf('    const months')).replace('<Hero />', '<Header />').replace(/    function Hero[\s\S]*?\n    }\n/, '');
   if (/function Header\(\) \{\n      return \(\n$/.test(prompt)) return '        <h1>Sales</h1>\n      );\n    }\n\n    function HandChart({ data, yKey }) {\n      return <p>drawn by hand</p>;\n    }\n\n' + NOTES;
   if (ends('<think>\n')) return 'The brief asks for a page. '.repeat(30);
   if (sys.startsWith('You are a helpful')) return 'Two things would help:\n\n- Lead with the **total**.\n- Name the period in the heading.';
@@ -60,7 +66,7 @@ http.createServer((q, s) => {
   if (p === '/health') return s.end('{"status":"ok"}');
   if (p === '/completion') {
     let b = ''; q.on('data', (d) => b += d); q.on('end', async () => {
-      const { prompt, grammar, stop = [] } = JSON.parse(b), whole = answer(prompt, grammar), cut = Math.min(...stop.map((x) => whole.indexOf(x)).filter((i) => i >= 0), whole.length), t = whole.slice(0, cut), wait = /slowly/.test(prompt) ? 40 : pace;
+      const { prompt, grammar, stop = [] } = JSON.parse(b), whole = answer(prompt, grammar), cut = Math.min(...stop.map((x) => whole.indexOf(x)).filter((i) => i >= 0), whole.length), t = whole.slice(0, cut), wait = /slowly/.test(prompt.slice(-3000)) ? 220 : pace;
       s.writeHead(200, { 'Content-Type': 'text/event-stream' });
       let n = 0, gone = false; s.on('close', () => { gone = true; });
       const send = (more) => s.write('data: ' + JSON.stringify({ stop: false, timings: { predicted_n: n, predicted_per_second: 50 }, ...more }) + '\n\n');

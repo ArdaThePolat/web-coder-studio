@@ -12,6 +12,7 @@ how to change it.
 | `web/js/page.js` | reads the model's HTML; compiles JSX; builds the preview, drafts and exports |
 | `web/js/prompt.js` | everything the model is told, and how a changed section goes back into the page |
 | `web/js/frame.js`, `web/js/charts.js` | run inside the generated page: the error reporter and `<DataChart>` |
+| `web/js/edit.js` | changing a page by hand: words, look and order, in its source and without the model |
 | `web/js/data.js` | CSV and JSON files: columns, types, and the findings the model writes around |
 | `web/js/web.js` | the Web switch: what to look up, Wikipedia, Commons, SearXNG, reading a link |
 | `web/js/model.js` | talks to `llama-server`: raw completions, so that an answer can be begun for the model |
@@ -38,6 +39,7 @@ update, not to test.
 ```bash
 npm install      # once: puppeteer-core, for the tests only
 npm test         # page handling in Node, then the interface in headless Chrome against a mock model
+tests/webkit/run.sh   # macOS: pinching and sliding in WebKit; run it after a change to zooming, Zoom.swift or frame.js
 npm run mock     # the interface at http://localhost:8790 with canned replies, no model needed
 ```
 
@@ -51,7 +53,15 @@ real pages, and write the date, the setup and the numbers in `docs/benchmarks.md
   (`app.js`, `steps` and `write`). `docs/benchmarks.md` says what else was tried and failed: read it
   before changing how pages are made or changed.
 - The generated page is untrusted. It runs in a sandboxed frame with no origin, and the Swift side
-  answers only the studio's own page. Keep `allow-same-origin` out of the frame.
+  answers only the studio's own page. Keep `allow-same-origin` out of the frame, and `connect-src` out
+  of `POLICY` in `page.js`. What it posts is a claim, not a command: `app.js` checks it.
+- In WebKit that frame shares a thread with the studio, so a loop in it stops everything: `guard` in
+  `page.js` cuts loops off, and a page that hung the window is not reopened by itself.
+- A request about a chosen part may change that part only. The model's reply never replaces more than
+  the element's own source (`setItem` in `edit.js`), and its CSS gets a class of its own (`onlyFor` in
+  `prompt.js`). Keep it so: people stop trusting a tool that changes what they did not ask about.
+- The model does not calculate. Whatever it writes about data gets the figures finished (`facts` in
+  `data.js`), also for one changed section; `strange` in `prompt.js` names figures it made up.
 - The model server listens on 127.0.0.1 and needs a key made at each start. Keep both.
 - Nothing leaves the computer except the model download and what a generated page itself loads
   (photos, fonts). No analytics.

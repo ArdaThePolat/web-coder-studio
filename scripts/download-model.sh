@@ -36,7 +36,7 @@ free="$(df -k "$DIR" | awk 'NR==2{print $4 * 1024}')"
 have=$(($(find "$PARTS" -name '*.ok' | wc -l) * CHUNK))
 ((free > SIZE - have + 1073741824)) || die "not enough disk space: $(((SIZE - have) / 1000000000 + 1)) GB plus 1 GB to spare is needed"
 
-bytes() { stat -f %z "$1" 2>/dev/null || stat -c %s "$1" 2>/dev/null || echo 0; }
+bytes() { stat -c %s "$1" 2>/dev/null || stat -f %z "$1" 2>/dev/null || echo 0; }     # Linux, then macOS
 fetch() {   # one piece: download it, put it in its place in the file, note that it is done
   local i="$1" from to want had now idle=0
   [[ -f "$PARTS/$i.ok" ]] && return 0
@@ -66,7 +66,9 @@ progress() {
   done
 }
 progress & PROG=$!
-trap 'kill $PROG 2>/dev/null; pkill -P $$ 2>/dev/null; exit 130' INT TERM
+# everything below this script, parents first: a stopped piece must not be started again by its loop
+below() { local c; for c in $(pgrep -P "$1"); do echo "$c"; below "$c"; done; }
+trap 'kill $(below $$) 2>/dev/null; exit 130' INT TERM
 seq 0 $((N - 1)) | xargs -P "$JOBS" -I{} bash -c 'fetch {}' & wait $!; rc=$?
 kill $PROG 2>/dev/null; wait $PROG 2>/dev/null
 ((rc == 0)) || die "some pieces did not arrive. Run it again: it carries on where it stopped."

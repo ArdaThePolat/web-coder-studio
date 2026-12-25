@@ -45,9 +45,9 @@ export function titleOf(html) {
 }
 
 /** Compile JSX. Returns { js } or { error: { message, line, column } }, the line counted in `code`. */
-export function compile(code, Babel) {
+export function compile(code, Babel, plugins = []) {
   try {
-    return { js: Babel.transform(code, { presets: ['react'], filename: 'page.jsx', compact: false }).code };
+    return { js: Babel.transform(code, { presets: ['react'], plugins, filename: 'page.jsx', compact: false }).code };
   } catch (e) {
     const message = String(e.message).replace(/^\/?page\.jsx: /, '').split('\n')[0].replace(/ \(\d+:\d+\)$/, '');
     return { error: { message, line: e.loc?.line || 0, column: e.loc?.column || 0 } };
@@ -92,7 +92,6 @@ export function repair(html, Babel) {
 
 const inScript = (js) => js.replace(/<\/script/gi, '<\\/script').replace(/<!--/g, '<\\!--');
 const usesCharts = (code) => /<Data(?:Chart|Total|Filter)\b|\bDataChart\s*[,)]/.test(code);
-const usesData = (code) => /\bDATA\b/.test(code);
 
 function dataScript(data) {
   return `<script>window.DATA = ${inScript(JSON.stringify(data)).replace(/\u2028|\u2029/g, ' ')};</script>`;
@@ -110,28 +109,74 @@ function beforeBodyEnd(html, markup) {
   return at < 0 ? html + markup : html.slice(0, at) + markup + '\n' + html.slice(at);
 }
 
-const NONE = { names: [], code: '', photo: '' };
+const NONE = { names: [], code: '', photo: '', tables: [] };
+/**
+ * The rows a page is given: only of the tables it uses, and only the columns its charts and parts
+ * name. A page is made to be shared. Code that reads a table by itself gets all of it.
+ */
+export function rowsFor(code, data, parts = NONE) {
+  const out = {}, tags = (n) => [...code.matchAll(new RegExp(`<${n}\\b(?:[^>"'{]|"[^"]*"|'[^']*'|\\{(?:[^{}]|\\{[^{}]*\\})*\\})*>`, 'g'))].map((m) => m[0]);
+  for (const [name, rows] of Object.entries(data)) {
+    const use = `DATA\\s*(?:\\.\\s*${name}\\b|\\[\\s*["']${name}["']\\s*\\])`, count = (t) => t.match(new RegExp(use, 'g'))?.length || 0;
+    const charts = tags('DataChart').filter((t) => new RegExp(`\\sdata=\\{\\s*${use}\\s*\\}`).test(t) && ['x', 'y'].every((k) => { const v = new RegExp(`\\s${k}=("[^"]*"|\\{[^{}]*\\})`).exec(t)?.[1].match(/"[^"]*"|'[^']*'/g); return v?.every((s) => s.slice(1, -1) in (rows[0] || {})); }));       // one that names no column of the table finds its own
+    if (count(code) > charts.length || (/\bDATA\b/.test(code) && !/\bDATA\s*(?:\.\s*\w|\[\s*["'])/.test(code))) { out[name] = rows; continue; }
+    const t = parts.tables?.find((x) => x.name === name), placed = Object.entries(t?.needs || {}).map(([n, c]) => [tags(n), c]).filter(([l]) => l.length);
+    if (!charts.length && !placed.length) continue;
+    const said = [...charts, ...placed.flatMap(([l]) => l)].join(' '), needs = new Set(placed.flatMap(([, c]) => c));
+    const columns = Object.keys(rows[0] || {}).filter((c) => needs.has(c) || said.includes(JSON.stringify(c)) || said.includes(`'${c}'`));
+    out[name] = rows.map((r) => Object.fromEntries(columns.map((c) => [c, r[c]])));
+  }
+  return out;
+}
 /** The scripts a page's code asks for besides React: its data, the charts, the ready parts. */
 function needs(code, { Babel, charts, data, parts, chartLib }) {
-  const placed = parts.names.some((n) => new RegExp(`<${n}\\b`).test(code)), out = [];
-  if ((placed || usesData(code)) && Object.keys(data).length) out.push(dataScript(data));
-  if (placed || usesCharts(code)) out.push(chartLib, `<script>${inScript(charts)}</script>`);
-  if (placed) out.push(`<script>${inScript(compile(parts.code, Babel).js)}</script>`);
-  if (parts.photo && /<Photo\b/.test(code)) out.push(`<script>${inScript(compile(parts.photo, Babel).js)}</script>`);
+  const placed = parts.names.some((n) => new RegExp(`<${n}\\b`).test(code)), out = [], rows = rowsFor(code, data, parts);
+  const script = (jsx) => { const c = compile(jsx, Babel); return c.js ? [`<script>${inScript(c.js)}</script>`] : []; };
+  if (placed || Object.keys(rows).length) out.push(dataScript(rows));
+  if (placed || usesCharts(code) || /\bnew Chart\b|\bChart\.\w/.test(code)) out.push(chartLib);
+  if (placed || usesCharts(code)) out.push(`<script>${inScript(charts)}</script>`);
+  if (placed) out.push(...script(parts.code));
+  if (parts.photo && /<Photo\b/.test(code)) out.push(...script(parts.photo));
   return out;
 }
 
 /**
+ * What a page may load while it is shown here: pictures, fonts, styles and the usual script libraries.
+ * No connections, frames or forms. A picture's address can still carry a little text out: pages use
+ * pictures from anywhere, so that is left open, and the README says so.
+ */
+export const POLICY = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://cdn.tailwindcss.com https://esm.sh https://code.jquery.com https://d3js.org; worker-src blob:; style-src 'unsafe-inline' https:; img-src https: data: blob:; font-src https: data:; media-src https: data: blob:; form-action 'none'; base-uri 'none'">`;
+
+/** The same for a page's plain scripts. Its line count stays: errors are told by line. */
+const guardPlain = (html, Babel) => html.replace(/(<script(?![^>]*\b(?:src|type=["']?(?:text\/babel|application\/|importmap)))[^>]*>)([\s\S]*?)(<\/script>)/gi, (all, open, code, end) => {
+  if (!/\b(?:for|while|do)\b/.test(code)) return all;
+  try { return open + inScript(Babel.transform(code, { plugins: [guard], retainLines: true, sourceType: /type=["']?module/i.test(open) ? 'module' : 'script' }).code) + end; } catch { return all; }
+});
+/** Babel plugin: a loop that runs for two seconds without a pause is ended with an error. In WebKit the page shares its thread with the studio. */
+export const guard = ({ types: t, template }) => {
+  const start = template.statement('let ID = [0, 0];'), check = template.statement("if ((++ID[0] & 1023) === 0 && Date.now() - (ID[1] = ID[1] || Date.now()) > 2000) throw new Error(globalThis.__loop = 'A loop in this page never ends, so it was stopped.');");
+  return { visitor: { Loop(p) {
+    let waits = false; p.traverse({ Function(f) { f.skip(); }, AwaitExpression() { waits = true; }, YieldExpression() { waits = true; } });
+    if (waits || p.node.guarded) return;
+    p.node.guarded = true; const ID = p.scope.generateUidIdentifier('loop');
+    p.ensureBlock(); p.get('body').unshiftContainer('body', check({ ID }));
+    // a label belongs to the loop: the counter goes before it
+    (p.parentPath.isLabeledStatement() ? p.parentPath : p).insertBefore(start({ ID }));
+  } } };
+};
+
+/**
  * A page that runs without Babel: { html } or { error }.
  *   lib(name)  the <script> tag for 'react' | 'dom' | 'chart' (a local URL or the code itself)
- *   head       markup to put first (the preview's reporter)
+ *   head       markup to put first (the preview's reporter);  plugins  for Babel (the preview's marks)
  *   charts     source of charts.js;  data  the attached tables' rows
  *   parts      { names, code }: ready components for the data, loaded when the page places one
  */
-export function build(html, { Babel, lib, charts = '', data = {}, parts = NONE, head = '' }) {
+export function build(html, { Babel, lib, charts = '', data = {}, parts = NONE, head = '', plugins = [] }) {
+  if (plugins.includes(guard)) html = guardPlain(html, Babel);
   const s = findScript(html);
   if (!s) return { html: intoHead(html, head) };
-  const out = compile(s.code, Babel);
+  const out = compile(s.code, Babel, plugins);
   if (out.error) {
     const before = html.slice(0, s.from).split('\n').length - 1;
     return { error: { ...out.error, line: out.error.line + before } };
@@ -186,6 +231,7 @@ export const topIndent = (code) => /^([ \t]*)(?:const|let|var|function|class)\b/
 export function component(html, name) {
   const s = findScript(html);
   if (!s) return null;
+  if (!/^[\w$]+$/.test(name || '')) return null;
   const re = new RegExp(`^([ \\t]*)(?:function ${name}\\b|(?:const|let|var) ${name}\\b|class ${name}\\b)`, 'm');
   const m = re.exec(s.code);
   if (!m) return null;
@@ -205,11 +251,16 @@ export function culprit(html, message) {
 }
 
 /** The page without its own versions of what is loaded for it: DataChart and its kin, and the ready parts. */
-export function dropOwnParts(html, names = []) {
+export function dropOwnParts(html, names = [], before = '') {
+  // what the page had already is its own business
   for (const name of ['useRows', 'DataChart', 'DataTotal', 'DataFilter', ...(names.length ? ['DATA'] : []), ...names])
-    for (let c; (c = component(html, name));) html = html.slice(0, c.from) + html.slice(c.to).replace(/^\s*\n/, '');
+    if (!before || !component(before, name)) for (let c; (c = component(html, name));) html = html.slice(0, c.from) + html.slice(c.to).replace(/^\s*\n/, '');
   return html;
 }
+
+/** An icon drawn without a size fills the button it is in. This gives it the size of the words, and any rule of the page wins over it. */
+const ICONS = ':where(button, [role=button], a[class*="btn"], a[class*="button"], a[class*="cta"]) :where(svg:not([width])) { width: 1.15em; height: 1.15em; flex: none; }';
+export const sizeIcons = (html) => (/<svg(?![^>]*\swidth=)/.test(html) && !html.includes(ICONS) ? html.replace(/<style[^>]*>\n?/i, (s) => `${s}    ${ICONS}\n`) : html);
 
 /** Names of the page's top-level components. */
 export function components(html) {

@@ -81,13 +81,13 @@ final class Engine {
         return t.split(separator: "\n").filter { !$0.hasPrefix("#") }.flatMap { $0.split(separator: " ").map(String.init) }
     }()
 
-    private func waitUntilReady(_ mine: Int) {
+    private func waitUntilReady(_ mine: Int, since: Date = Date()) {
         var r = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/health")!); r.timeoutInterval = 2
         URLSession.shared.dataTask(with: r) { [weak self] _, res, _ in
             let ok = (res as? HTTPURLResponse)?.statusCode == 200
             DispatchQueue.main.asyncAfter(deadline: .now() + (ok ? 0 : 0.4)) {
                 guard let self, self.generation == mine, self.server != nil else { return }
-                if ok { self.phase = .ready } else { self.waitUntilReady(mine) }
+                if ok { self.phase = .ready } else if Date().timeIntervalSince(since) > 300 { self.stopServer(); self.fail("The model did not load within five minutes.\n" + self.lastErrors()) } else { self.waitUntilReady(mine, since: since) }
             }
         }.resume()
     }
@@ -95,7 +95,8 @@ final class Engine {
     private func lastErrors() -> String {
         let lines = log.split(separator: "\n").map(String.init)
         let bad = lines.filter { $0.contains(" E ") || $0.localizedCaseInsensitiveContains("error") }
-        return (bad.isEmpty ? lines.suffix(3) : bad.suffix(3)).joined(separator: "\n")
+        let said = (bad.isEmpty ? lines.suffix(3) : bad.suffix(3)).joined(separator: "\n")
+        return log.contains("failed to load model") ? said + "\nIf the model file is damaged, delete it and it is downloaded again: \(file(quant).path)" : said
     }
     private func fail(_ m: String) { message = m; phase = .failed }
 
@@ -112,10 +113,12 @@ final class Engine {
         guard let t = try? String(contentsOf: pidFile, encoding: .utf8), let pid = Int32(t), pid > 1 else { return }
         try? FileManager.default.removeItem(at: pidFile)
         let ps = Process(), out = Pipe()
-        ps.executableURL = URL(fileURLWithPath: "/bin/ps"); ps.arguments = ["-p", "\(pid)", "-o", "command="]
+        ps.executableURL = URL(fileURLWithPath: "/bin/ps"); ps.arguments = ["-p", "\(pid)", "-o", "ppid=,command="]
         ps.standardOutput = out
         guard (try? ps.run()) != nil else { return }
         let cmd = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        // a server whose app still runs belongs to a second window of this app, not to a crash
+        guard cmd.trimmingCharacters(in: .whitespaces).hasPrefix("1 ") else { return }
         if cmd.contains("llama-server") && cmd.contains("--alias web-coder-studio") { kill(pid, SIGTERM) }
     }
 
@@ -148,7 +151,8 @@ final class Engine {
             DispatchQueue.main.async {
                 guard let self, self.download != nil else { return }
                 if n.count == 2 { self.done = n[0]; self.total = n[1]; self.message = "" } else if line == "checking" { self.message = "Checking the file" }
-                self.phase = .downloading
+                // the other model may be running meanwhile: then the download goes on without a word
+                if self.server == nil { self.phase = .downloading }
             }
         }
         p.terminationHandler = { [weak self] p in
@@ -156,7 +160,7 @@ final class Engine {
             DispatchQueue.main.async {
                 guard let self, self.download === p else { return }
                 self.download = nil
-                if self.has(q) { self.start() } else { self.fail(e.replacingOccurrences(of: "error: ", with: "").trimmingCharacters(in: .whitespacesAndNewlines)) }
+                if self.server != nil { self.push() } else if self.has(q) { self.start() } else { self.fail(e.replacingOccurrences(of: "error: ", with: "").trimmingCharacters(in: .whitespacesAndNewlines)) }
             }
         }
         download = p; done = 0; total = 0; message = ""
@@ -166,7 +170,7 @@ final class Engine {
     func cancelDownload() {
         guard let d = download else { return }
         download = nil; d.terminate()       // the script stops its own transfers; the pieces stay for next time
-        phase = .noModel
+        if server == nil { phase = .noModel }
     }
 
     func quit() { cancelDownload(); stopServer() }

@@ -51,7 +51,7 @@ export async function complete({ prompt, stop = [], limit = -1, temperature = 0.
     if (!out.finish) throw new Error('The model server closed the connection before the reply was finished.');
   } catch (e) {
     if (e.name === 'AbortError') out.finish ||= 'stopped';
-    else { out.error = e instanceof TypeError ? 'The model server cannot be reached.' : e.message; out.finish = 'error'; }
+    else { out.error = e instanceof TypeError && !out.raw && out.reading === undefined ? 'The model server cannot be reached.' : e.message; out.finish = 'error'; }
   }
   out.seconds = (performance.now() - began) / 1000;
   return out;
