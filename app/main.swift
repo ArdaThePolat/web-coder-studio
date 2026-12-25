@@ -170,7 +170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                      .separator(), own("Open in Browser", "browser", "b"), sys("Show Project Files", #selector(showFiles)), .separator(), sys("Close", #selector(NSWindow.performClose(_:)), "w")])
         add("Edit", [sys("Undo", Selector(("undo:")), "z"), sys("Redo", Selector(("redo:")), "z", [.command, .shift]), .separator(), sys("Cut", #selector(NSText.cut(_:)), "x"),
                      sys("Copy", #selector(NSText.copy(_:)), "c"), sys("Paste", #selector(NSText.paste(_:)), "v"), sys("Select All", #selector(NSText.selectAll(_:)), "a")])
-        var view = [own("Preview", "preview", "1"), own("Code", "code", "2"), own("Data", "data", "3"), .separator(), own("Zoom In", "zoomIn", "+"), own("Zoom Out", "zoomOut", "-"), own("Fit to Window", "zoomFit", "0"), .separator(), own("Reload Page", "reload", "r"), own("Point at Something", "pick", "p", [.command, .shift]), own("Present Full Screen", "present", "f", [.command, .shift])]
+        var view = [own("Preview", "preview", "1"), own("Code", "code", "2"), own("Data", "data", "3"), .separator(), own("Zoom In", "zoomIn", "+"), own("Zoom Out", "zoomOut", "-"), own("Fit to Window", "zoomFit", "0"), .separator(), own("Reload Page", "reload", "r"), own("Edit by Hand", "pick", "p", [.command, .shift]), own("Present Full Screen", "present", "f", [.command, .shift])]
         let plus = own("Zoom In", "zoomIn", "="); plus.isHidden = true; plus.allowsKeyEquivalentWhenHidden = true; view.append(plus)      // ⌘+ without shift
         if devWeb != nil { let r = sys("Reload Interface (dev)", #selector(reloadApp), "r", [.command, .option]); r.target = self; view += [.separator(), r] }
         add("View", view)

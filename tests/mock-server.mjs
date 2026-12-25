@@ -49,7 +49,7 @@ function answer(prompt, grammar) {
   // with data the page is made in two halves, the second begun by the studio
   if (/<DataChart type="bar" \{\.\.\.\{ data, yKey \}\} \/>;\n    \}\n\n$/.test(prompt)) return NOTES;
   // with photos too: this page places one
-  if (/<Photo n=\{1\} \/>[^\n]*\n\n    function Header\(\) \{\n      return \(\n$/.test(prompt)) return `        <header><Photo n={1} /><small>${/\[1\] (.+)/.exec(said)[1]}</small></header>\n      );\n    }\n\n` + PAGE.slice(PAGE.indexOf('    const months')).replace('<Hero />', '<Header />').replace(/    function Hero[\s\S]*?\n    }\n/, '');
+  if (/<Photo n=\{1\} \/>[^\n]*\n\n    function Header\(\) \{\n      return \(\n$/.test(prompt)) return `        <header><Photo n={1} /><small>${/\[1\] (.+)/.exec(said)?.[1] || ''}</small></header>\n      );\n    }\n\n` + PAGE.slice(PAGE.indexOf('    const months')).replace('<Hero />', '<Header />').replace(/    function Hero[\s\S]*?\n    }\n/, '');
   if (/function Header\(\) \{\n      return \(\n$/.test(prompt)) return '        <h1>Sales</h1>\n      );\n    }\n\n    function HandChart({ data, yKey }) {\n      return <p>drawn by hand</p>;\n    }\n\n' + NOTES;
   if (ends('<think>\n')) return 'The brief asks for a page. '.repeat(30);
   if (sys.startsWith('You are a helpful')) return 'Two things would help:\n\n- Lead with the **total**.\n- Name the period in the heading.';
@@ -60,7 +60,7 @@ http.createServer((q, s) => {
   if (p === '/health') return s.end('{"status":"ok"}');
   if (p === '/completion') {
     let b = ''; q.on('data', (d) => b += d); q.on('end', async () => {
-      const { prompt, grammar, stop = [] } = JSON.parse(b), whole = answer(prompt, grammar), cut = Math.min(...stop.map((x) => whole.indexOf(x)).filter((i) => i >= 0), whole.length), t = whole.slice(0, cut), wait = /slowly/.test(prompt) ? 40 : pace;
+      const { prompt, grammar, stop = [] } = JSON.parse(b), whole = answer(prompt, grammar), cut = Math.min(...stop.map((x) => whole.indexOf(x)).filter((i) => i >= 0), whole.length), t = whole.slice(0, cut), wait = /slowly/.test(prompt.slice(-3000)) ? 220 : pace;
       s.writeHead(200, { 'Content-Type': 'text/event-stream' });
       let n = 0, gone = false; s.on('close', () => { gone = true; });
       const send = (more) => s.write('data: ' + JSON.stringify({ stop: false, timings: { predicted_n: n, predicted_per_second: 50 }, ...more }) + '\n\n');

@@ -1,6 +1,6 @@
 // Tests of the parts that need no browser: reading replies, compiling, drafts, edits, tables.
 import fs from 'fs'; import assert from 'assert/strict'; import { test } from 'node:test';
-import * as page from '../web/js/page.js'; import * as prompt from '../web/js/prompt.js'; import * as web from '../web/js/web.js'; import { parseTable, tablePrompt, facts } from '../web/js/data.js';
+import * as page from '../web/js/page.js'; import * as prompt from '../web/js/prompt.js'; import * as web from '../web/js/web.js'; import * as hand from '../web/js/edit.js'; import { parseTable, tablePrompt, facts } from '../web/js/data.js';
 const Babel = {}; new Function('exports', 'module', fs.readFileSync(new URL('../web/vendor/babel.min.js', import.meta.url), 'utf8'))(Babel, {});
 const html = fs.readFileSync(new URL('fixture.html', import.meta.url), 'utf8').trim();
 const lib = (n) => `<!--lib ${n}-->`;
@@ -125,7 +125,7 @@ test('photos: short names become addresses, invented ones become real', () => {
   const parts = prompt.partsOf({}, pics), photo = page.build(html.replace('<Hero />', '<Hero /><Photo n={2} />'), { Babel, lib, parts }).html;
   assert.ok(photo.includes('window.Photo = ') && photo.includes('b.jpg') && !page.build(html, { Babel, lib, parts }).html.includes('window.Photo'));
   assert.ok(prompt.scriptStart({}, [{ n: 1, title: 'A' }]).includes('// <Photo n={1} /> A'));
-  const own = web.photoSection(0, 3), added = prompt.applyAdd(html, own.jsx, own.css, 'Add photographs').html;
+  const own = web.photoSection([1, 2, 3]), added = prompt.applyAdd(html, own.jsx, own.css, 'Add photographs').html;
   assert.ok(added.includes('<Photo n={3} />') && added.includes('<Photographs />') && !page.build(added, { Babel, lib, parts }).error);
   for (const [t, n] of [['Make a one-page visitor guide to the Galata Tower in Istanbul: its history. Use real photographs.', 'Galata Tower'], ['Build a site for a small bakery. Warm, not cute.', ''], ['A deck on the history of the Suez Canal', 'Suez Canal'], ['Make a page about İstanbul', 'İstanbul']]) assert.equal(web.subject(t), n);
   assert.deepEqual(web.parsePlan('FACT: Galata Tower\nPHOTO: Galata Tower\nPHOTO: Bosphorus view\n'), { facts: ['Galata Tower'], photos: ['Galata Tower', 'Bosphorus view'] });
@@ -156,4 +156,24 @@ test('the palette can be read, named and changed', () => {
   const r = prompt.addCss(html, ':root { --ink: #20302c; --accent: #1d4ed8; }', 'x');
   assert.match(r, /\/\* x \*\/\s+:root \{ --accent: #1d4ed8; \}/);
   assert.equal(prompt.onlyNew(html, '.hero { color: red; }\n.fresh { color: blue; }', 'Say hello'), '.fresh { color: blue; }');
+});
+test('hand edits: words, wherever they are written', () => {
+  const code = page.findScript(html).code, at = (tag) => code.indexOf(tag), go = (r) => { assert.ok(!r.error, r.error); assert.ok(!page.compile(r.code, Babel).error); return r.code; };
+  assert.ok(go(hand.setText(code, Babel, { start: at('<h1>'), was: 'A steady first quarter', now: 'Up & {away}' })).includes('<h1>Up &amp; &#123;away&#125;</h1>'));
+  assert.ok(go(hand.setText(code, Babel, { start: at('<p>Saved'), was: 'Saved', now: 'Kept' })).includes('<p>Kept {count}'), 'beside an expression, the space stays');
+  const list = 'const items = [{ title: "One", n: "Same" }, { title: "Two", n: "Same" }];\nfunction A() { return <ul>{items.map((i) => <li key={i.title}><b>{i.title}</b> <i>{i.n}</i></li>)}</ul>; }', b = list.indexOf('<b>'), i = list.indexOf('<i>');
+  assert.ok(go(hand.setText(list, Babel, { start: b, was: 'Two', now: 'Say "hi"' })).includes('title: "Say \\"hi\\""'));
+  assert.ok(go(hand.setText(list, Babel, { start: i, was: 'Same', now: 'New', nth: 1, of: 2 })).includes('{ title: "Two", n: "New" }'));
+  assert.match(hand.setText(list, Babel, { start: i, was: 'Same', now: 'New', nth: 0, of: 1 }).error, /several places/);
+  assert.match(hand.setText(code, Babel, { start: at('<p>Saved'), was: '0', now: '9' }).error, /worked out/);
+});
+test('hand edits: look and order', () => {
+  const code = page.findScript(html).code, h1 = code.indexOf('<h1>'), hero = code.indexOf('<header'), ok = (r) => { assert.ok(!r.error, r.error); assert.ok(!page.compile(r.code, Babel).error, r.code); return r.code; };
+  const one = ok(hand.setStyle(code, Babel, { start: h1, style: { fontSize: '20px' } })), two = ok(hand.setStyle(one, Babel, { start: h1, style: { fontSize: '30px', color: '#fff' } }));
+  assert.ok(two.includes('<h1 style={{ fontSize: "30px", color: "#fff" }}>'));
+  assert.equal(ok(hand.setStyle(two, Babel, { start: h1, style: { fontSize: null, color: null } })), code);
+  const order = (c) => [...c.slice(c.indexOf('function App')).matchAll(/<([A-Z]\w+) \/>/g)].map((m) => m[1]).filter((n) => n !== 'App').join();
+  assert.equal(order(ok(hand.move(code, Babel, { start: hero, section: 'Hero', by: 1 }))), 'SalesChart,Hero,Notes'); assert.match(hand.move(code, Babel, { start: hero, section: 'Hero', by: -1 }).error, /first/);
+  assert.equal(order(ok(hand.remove(code, Babel, { start: hero, section: 'Hero' }))), 'SalesChart,Notes'); assert.equal(order(ok(hand.duplicate(code, Babel, { start: hero, section: 'Hero' }))), 'Hero,Hero,SalesChart,Notes');
+  assert.ok(page.compile(code, Babel, [hand.marks]).js.includes(`"data-s": "${h1}"`));
 });

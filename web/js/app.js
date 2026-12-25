@@ -9,44 +9,47 @@ import { parseTable, describe } from './data.js';
 import * as web from './web.js';
 import * as viewer from './viewer.js';
 import * as code from './code.js';
-import { STARTERS, sampleData } from './starters.js';
+import * as hand from './edit.js';
+import { STARTERS, sampleData, ideas } from './starters.js';
 
-const S = { project: null, projects: [], job: null, mode: 'build', target: null, tab: 'preview', problems: [], broken: null };
+// job: the request the model is on, for job.project, which need not be the page on screen. queue: the ones after it.
+const S = { project: null, projects: [], job: null, queue: [], paused: false, mode: 'build', target: null, chosen: null, tab: 'preview', problems: [], broken: null };
 const uid = () => Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
 const blank = () => ({ id: uid(), title: '', created: Date.now(), updated: Date.now(), messages: [], versions: [], current: -1, data: {} });
-const page = () => S.project.versions[S.project.current]?.html || '';
+const page = (p = S.project) => p.versions[p.current]?.html || '';
+/** The model is working on the page on screen. */
+const working = () => S.job?.project === S.project;
 const opt = { get temperature() { return setting.get('temperature', 0.7); }, get thinking() { return setting.get('thinking', true); }, get style() { return setting.get('style', ''); } };
 
 // ---------------------------------------------------------------- projects
 
-let saving;
-function save(now) {
-  const p = S.project;
+const saving = new Map();
+function save(now, p = S.project) {
   if (!p.messages.length && !p.versions.length && !Object.keys(p.data).length) return;
   p.updated = Date.now();
   if (!S.projects.includes(p)) S.projects.unshift(p);
-  setting.set('last', p.id);
-  clearTimeout(saving);
-  const write = () => store.put(p).catch((e) => toast('This page could not be saved: ' + (e.message || e), true));
-  if (now) write(); else saving = setTimeout(write, 400);
+  if (p === S.project) setting.set('last', p.id);
+  clearTimeout(saving.get(p.id)); saving.delete(p.id);
+  const write = () => { saving.delete(p.id); store.put(p).catch((e) => toast('This page could not be saved: ' + (e.message || e), true)); };
+  if (now) write(); else saving.set(p.id, setTimeout(write, 400));
 }
 function openProject(p) {
-  if (S.job) return toast('Stop the page being written first.');
-  S.project = p; S.target = null; S.problems = []; S.broken = null;
+  editing(false); S.project = p; S.target = null; S.problems = []; S.broken = null;
   viewer.clear(); setting.set('last', p.id);
   setMode('build'); drawAll(); showPage(false);
+  if (working() && S.job.it.kind === 'new') { cover('writing'); if (S.job.draft && !viewer.show(S.job.draft, p, { quiet: true }).error) cover('draft'); }
   $('ask').focus();
 }
 function drawProjects() {
   const list = S.projects.toSorted((a, b) => b.updated - a.updated);
   fill($('projects'), list.length ? list.map((p) => h('div', { class: 'item' + (p === S.project ? ' on' : '') },
-    h('button', { onclick: () => { closePops(); openProject(p); } }, h('b', null, p.title || 'Untitled page'), h('small', null, `${ago(p.updated)}, ${p.versions.length} version${p.versions.length === 1 ? '' : 's'}`)),
+    h('button', { onclick: () => { closePops(); openProject(p); } }, h('b', null, p.title || 'Untitled page'), h('small', null, S.job?.project === p ? 'Being written now' : S.queue.some((q) => q.project === p) ? 'Waiting for its turn' : `${ago(p.updated)}, ${p.versions.length} version${p.versions.length === 1 ? '' : 's'}`)),
     h('button', { title: native ? 'Move to the Trash' : 'Delete', 'aria-label': 'Delete ' + (p.title || 'Untitled page'), onclick: (e) => removeProject(p, e.currentTarget) }, '×'))) : h('p', { class: 'soft', style: 'margin:8px 10px' }, 'Pages you make are kept here.'));
 }
 async function removeProject(p, button) {
-  if (p === S.project && S.job) return toast('Stop the page being written first.');
+  if (S.job?.project === p) return toast('Stop the page being written first.');
   if (button.textContent === '×') { button.textContent = 'Delete?'; setTimeout(() => { button.textContent = '×'; }, 2500); return; }
-  clearTimeout(saving);
+  clearTimeout(saving.get(p.id)); S.queue = S.queue.filter((q) => q.project !== p);
   try { await store.remove(p); } catch (e) { return toast(String(e.message || e), true); }
   S.projects = S.projects.filter((x) => x !== p);
   if (p === S.project) openProject(blank());
@@ -61,7 +64,8 @@ function showPage(keep = true) {
   drawProblems(); drawVersions();
   code.set(html);
   $('export').disabled = !html;
-  if (!html) { viewer.clear(); if (!S.job) cover('empty'); return; }
+  S.chosen = null; drawHand();
+  if (!html) { viewer.clear(); if (!working()) cover('empty'); return; }
   const out = viewer.show(html, S.project, { keep });
   if (out.error) { viewer.clear(); S.broken = out.error; cover('broken'); } else cover('');
 }
@@ -77,8 +81,7 @@ function cover(kind) {
       h('div', { class: 'made', style: 'justify-content:center' }, h('button', { onclick: fix }, 'Ask the model to fix it'), h('button', { onclick: () => { setTab('code'); code.goto(line); } }, 'Fix it in the code'))));
   } else fill(c);
 }
-function addVersion(html, label) {
-  const p = S.project;
+function addVersion(html, label, p = S.project) {
   p.versions.push({ id: uid(), html, label, at: Date.now() });
   // pages are ~60 KB each: keep the last 60 versions
   if (p.versions.length > 60) p.versions.splice(0, p.versions.length - 60);
@@ -86,14 +89,14 @@ function addVersion(html, label) {
   if (!p.named) p.title = titleOf(html) || p.title;
 }
 function goVersion(i) {
-  if (S.job || i < 0 || i >= S.project.versions.length) return;
+  if (working() || i < 0 || i >= S.project.versions.length) return;
   S.project.current = i; S.target = null; save(); drawChips(); showPage(); drawMessages(false);
 }
 function drawVersions() {
   const { versions, current } = S.project;
   $('versions').hidden = !versions.length;
   $('version').textContent = `Version ${current + 1} of ${versions.length}`;
-  $('older').disabled = current <= 0; $('newer').disabled = current >= versions.length - 1;
+  $('older').disabled = working() || current <= 0; $('newer').disabled = working() || current >= versions.length - 1;
   fill($('version-list'), versions.map((v, i) => h('button', { class: 'item' + (i === current ? ' on' : ''), onclick: () => { closePops(); goVersion(i); } }, h('b', null, `${i + 1}. ${v.label}`), h('small', null, ago(v.at)))).reverse());
 }
 function drawProblems() {
@@ -102,7 +105,7 @@ function drawProblems() {
   if (!list.length) return;
   const bad = list.some((p) => p.bad);
   fill(box, h('ul', null, list.slice(-6).map((p) => h('li', { class: p.bad ? 'bad' : 'soft' }, p.text, p.times > 1 ? ` (${p.times} times)` : ''))),
-    bad && h('button', { onclick: fix, disabled: !!S.job }, 'Fix it'), h('button', { 'aria-label': 'Hide problems', onclick: () => { S.problems = []; drawProblems(); } }, 'Hide'));
+    bad && h('button', { onclick: fix, disabled: working() }, 'Fix it'), h('button', { 'aria-label': 'Hide problems', onclick: () => { S.problems = []; drawProblems(); } }, 'Hide'));
 }
 function problem(text, bad, at) {
   const same = S.problems.find((p) => p.text === text);
@@ -116,15 +119,83 @@ viewer.listen((m) => {
   else if (m.studio === 'size' && m.over > 8) problem(`The page is ${m.over} px wider than this screen, so it scrolls sideways.`, false);
   else if (m.studio === 'link') { toast('Opening ' + new URL(m.url).host); native ? tell('link', { text: m.url }) : window.open(m.url, '_blank', 'noopener'); }
   else if (m.studio === 'print') doExport('pdf');
-  else if (m.studio === 'unpick') picking(false);
+  else if (m.studio === 'unpick') editing(false);
+  else if (!S.editing || working()) { /* the rest only counts while the page is being changed by hand */ }
   else if (m.studio === 'picked') {
-    picking(false);
-    if (!m.component || !component(page(), m.component)) return toast('That part does not belong to one section. Describe the change instead.');
-    S.target = { name: m.component, tag: m.tag, classes: m.classes, text: m.text };
-    setMode('build'); drawChips(); $('ask').focus();
-  }
+    S.chosen = m.none ? null : m;
+    S.target = m.component && component(page(), m.component) ? { name: m.component, tag: m.tag, classes: m.classes || [], text: m.text } : null;
+    viewer.chosen(S.chosen); setMode('build'); drawChips(); drawHand();
+  } else if (m.studio === 'typed') applyEdit((c) => hand.setText(c, window.Babel, { start: m.s, was: String(m.was), now: String(m.now), nth: m.nth, of: m.of }));
+  else if (m.studio === 'notext') toast('There is no text of its own here. Double-click the words themselves.');
+  else if (m.studio === 'empty') toast('To take it away, choose it and press Delete.');
+  else if (m.studio === 'key') ({ delete: () => act('remove'), duplicate: () => act('duplicate'), up: () => act('move', { by: -1 }), down: () => act('move', { by: 1 }), undo, redo })[m.key]?.();
 });
-function picking(on) { $('pick').setAttribute('aria-pressed', on); viewer.pick(on); }
+
+// ---------------------------------------------------------------- changing it by hand
+
+function editing(on) {
+  if (on && (!page() || S.broken || working())) return toast(working() ? 'Wait until the model has finished with this page.' : 'There is no finished page to change yet.');
+  S.editing = on; S.chosen = null; if (!on) S.target = null;
+  $('pick').setAttribute('aria-pressed', on); viewer.edit(on); drawHand(); drawChips();
+  if (on) setTab('preview');
+}
+/** Hand edits of one sitting are one version, with an undo of their own. */
+const sitting = { id: '', past: [], next: [] };
+function keep(html, label = 'Edited by hand') {
+  const p = S.project, v = p.versions[p.current];
+  if (html === v.html) return false;
+  if (v.id === sitting.id) { sitting.past.push(v.html); v.html = html; v.at = Date.now(); } else { const was = v.html; addVersion(html, label); Object.assign(sitting, { id: p.versions[p.current].id, past: [was] }); }
+  sitting.next = []; save(); drawVersions(); drawMessages(false);
+  return true;
+}
+function undo() {
+  const v = S.project.versions[S.project.current]; if (!v || working()) return;
+  if (v.id !== sitting.id || !sitting.past.length) return S.project.current > 0 ? (goVersion(S.project.current - 1), toast('Back to version ' + (S.project.current + 1))) : toast('Nothing to undo');
+  sitting.next.push(v.html); v.html = sitting.past.pop(); save(); redraw();
+}
+function redo() {
+  const v = S.project.versions[S.project.current]; if (!v || working()) return;
+  if (v.id !== sitting.id || !sitting.next.length) return goVersion(S.project.current + 1);
+  sitting.past.push(v.html); v.html = sitting.next.pop(); save(); redraw();
+}
+/** Draw the page again from its source, with the same part still chosen. */
+function redraw(start) {
+  const was = S.chosen; showPage();
+  if (was && S.editing) { S.chosen = { ...was, s: start ?? was.s }; viewer.chosen(S.chosen); drawHand(); }
+}
+/** Apply one of edit.js's changes to the page's code. */
+function applyEdit(f) {
+  const html = page(), s = findScript(html); if (!s) return toast('This page cannot be changed by hand. Use the Code tab.');
+  let out; try { out = f(s.code); } catch (e) { out = { error: 'This part could not be changed: ' + e.message }; }
+  const next = !out.error && html.slice(0, s.from) + out.code + html.slice(s.to);
+  if (!out.error && compile(findScript(next).code, window.Babel).error) out = { error: 'That would break the page, so nothing was changed.' };
+  if (out.error) { toast(out.error, true); return redraw(); }
+  if (keep(next)) redraw(out.start);
+}
+const act = (what, more = {}) => { const c = S.chosen; if (!c) return; if (what === 'remove') S.chosen = null; applyEdit((code) => hand[what](code, window.Babel, { start: c.s, section: c.component, ...more })); if (what === 'remove') toast('Removed. ⌘Z brings it back'); };
+const restyle = (style) => { if (S.chosen) { Object.assign(S.chosen.style, style.fontSize ? { fontSize: parseFloat(style.fontSize) } : {}); applyEdit((code) => hand.setStyle(code, window.Babel, { start: S.chosen.s, style })); } };
+const hexOf = (css) => { const m = /rgba?\((\d+)[, ]+(\d+)[, ]+(\d+)(?:[,/ ]+([\d.]+))?/.exec(css || ''); return m && m[4] !== '0' ? '#' + [m[1], m[2], m[3]].map((n) => (+n).toString(16).padStart(2, '0')).join('') : '#ffffff'; };
+/** Three lines of text, set left, centred or right. */
+function lines(to) { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('width', 15); s.setAttribute('height', 13); s.innerHTML = [15, 9, 12].map((w, i) => `<rect x="${to === 'left' ? 0 : to === 'right' ? 15 - w : (15 - w) / 2}" y="${i * 5}" width="${w}" height="2" fill="currentColor"/>`).join(''); return s; }
+/** The bar above the page with what can be done to the chosen part. */
+function drawHand() {
+  const box = $('hand'), c = S.chosen; box.hidden = !S.editing || S.tab !== 'preview';
+  if (box.hidden) return;
+  if (!c) return void fill(box, h('span', { class: 'soft' }, 'Click a part to change it. Double-click words to type over them.'), h('button', { onclick: undo, title: 'Undo (⌘Z)' }, 'Undo'), h('button', { class: 'go', onclick: () => editing(false) }, 'Done'));
+  const s = findScript(page()), can = s ? hand.about(s.code, window.Babel, c.s, c.component) : {}, st = c.style || {}, size = st.fontSize || 16;
+  const b = (text, title, onclick, more = {}) => h('button', { title, 'aria-label': title, onclick, ...more }, text);
+  const tint = (label, key, now) => h('label', { class: 'tint', title: label }, label, h('input', { type: 'color', 'aria-label': label, value: hexOf(now), onchange: (e) => restyle({ [key]: e.target.value }) }));
+  const next = { left: 'center', center: 'right', right: 'left', start: 'center', justify: 'left' }[st.textAlign] || 'center';
+  fill(box, h('b', null, (can.whole || c.component || '') + (can.whole ? '' : ` ${c.tag}`)),
+    c.tag === 'img' && b('Replace picture', 'Use a picture of your own', () => $('picture').click()),
+    c.words && b('Type', 'Type over the words (Enter)', () => viewer.say('type')),
+    c.words && [b('A−', 'Smaller text', () => restyle({ fontSize: Math.max(8, Math.round(size / 1.12)) + 'px' })), b('A+', 'Larger text', () => restyle({ fontSize: Math.round(Math.max(size + 1, size * 1.12)) + 'px' })),
+      b('B', 'Bold', () => restyle({ fontWeight: st.bold ? 400 : 700 }), { style: 'font-weight:700', 'aria-pressed': !!st.bold }), b(lines(next), `Align ${next}`, () => restyle({ textAlign: next }))],
+    tint('Text', 'color', st.color), tint('Fill', 'backgroundColor', st.background),
+    h('i'), b('↑', 'Move up (⌥↑)', () => act('move', { by: -1 }), { disabled: !can.up }), b('↓', 'Move down (⌥↓)', () => act('move', { by: 1 }), { disabled: !can.down }),
+    b('Copy', 'Put a copy after it (⌘D)', () => act('duplicate'), { disabled: !can.move }), b('Delete', can.why || 'Take it away (⌫)', () => act('remove'), { disabled: !can.remove }),
+    h('i'), c.up && b('Wider', 'Choose the part around it', () => viewer.say('wider')), b('Ask', 'Say in words what should change here', () => $('ask').focus()), b('Undo', 'Undo (⌘Z)', undo), h('button', { class: 'go', onclick: () => editing(false) }, 'Done'));
+}
 
 /** Ask for a repair, of one section when the error says which one. */
 function fix() {
@@ -140,8 +211,7 @@ function fix() {
     what = 'Fix this error: ' + p.map((x) => x.text).slice(0, 3).join('; ');
     name = p.find((x) => x.at && component(html, x.at))?.at || p.map((x) => culprit(html, x.text)).find(Boolean);
   }
-  S.target = name ? { name, tag: '', classes: [], text: '' } : null;
-  setMode('build'); submit(what);
+  submit(what, { mode: 'build', target: name ? { name, tag: '', classes: [], text: '' } : null });
 }
 
 /** The page's own palette, to change by hand: seen at once, kept as one version per sitting. */
@@ -149,43 +219,69 @@ function drawColours() {
   const list = palette(page()), box = $('colour-list');
   if (!list.length) return fill(box, h('p', { class: 'soft', style: 'margin:8px 10px' }, page() ? 'This page does not name its colours. Describe the change instead.' : 'There is no page yet.'));
   const set = {};
-  fill(box, list.map(({ name, hex }) => h('label', { class: 'colour' }, h('input', { type: 'color', value: hex, disabled: !!S.job, oninput: (e) => { set[name] = e.target.value; e.target.nextSibling.nextSibling.textContent = e.target.value; viewer.vars({ [name]: e.target.value }); }, onchange: () => keepColours(set) }), h('span', null, name.slice(2).replace(/-/g, ' ')), h('small', { class: 'num' }, hex))));
+  fill(box, list.map(({ name, hex }) => h('label', { class: 'colour' }, h('input', { type: 'color', value: hex, disabled: working(), oninput: (e) => { set[name] = e.target.value; e.target.nextSibling.nextSibling.textContent = e.target.value; viewer.vars({ [name]: e.target.value }); }, onchange: () => keepColours(set) }), h('span', null, name.slice(2).replace(/-/g, ' ')), h('small', { class: 'num' }, hex))));
 }
-let sitting = '';
 function keepColours(set) {
-  if (S.job) return;
-  const p = S.project, next = recolour(page(), set), v = p.versions[p.current];
-  if (next === v.html) return;
-  if (v.id === sitting) { v.html = next; v.at = Date.now(); } else { addVersion(next, 'New colours'); sitting = p.versions.at(-1).id; }
-  code.set(next); drawVersions(); drawMessages(false); save();       // the preview shows them already
+  if (working()) return;
+  const next = recolour(page(), set);
+  if (keep(next, 'New colours')) code.set(next);       // the preview shows them already
 }
 
 // ---------------------------------------------------------------- asking the model
 
-async function submit(text) {
+/** Ask for something: now, or after what the model is doing. */
+function submit(text, { project = S.project, mode = S.mode, target = S.target, data } = {}) {
   text = text.trim();
-  if (!text || S.job) return;
+  if (!text) return;
   if (engine.phase !== 'ready') return toast(engine.phase === 'starting' ? 'The model is still loading.' : 'The model is not running yet.');
-  const p = S.project, target = S.target;
-  if (code.dirty()) runCode();
-  if (S.broken && S.mode === 'build' && !target && code.dirty()) return;
-  const me = { role: 'me', text, about: target?.name, mode: S.mode, web: setting.get('web', false) };
-  if (!me.web && web.links(text).length) toast('Turn on Web to let it read that link.');
-  const it = { role: 'it', mode: S.mode, steps: [], live: true };
+  if (project === S.project && code.dirty() && !working()) runCode();
+  const ask = { id: uid(), project, text, mode, target, web: setting.get('web', false) };
+  if (!ask.web && web.links(text).length) toast('Turn on Web to let it read that link.');
+  if (project === S.project) { editing(false); S.target = null; $('ask').value = ''; grow(); drawChips(); }
+  if (S.job || S.queue.length) { S.queue.push(ask); save(false, project); drawQueue(); return S.job ? undefined : proceed(); }
+  run(ask);
+}
+/** The next request in line. */
+function proceed() {
+  S.paused = false;
+  const ask = !S.job && S.queue.shift(); drawQueue();
+  if (ask) run(ask);
+}
+async function run({ project: p, text, mode, target, web: online }) {
+  const me = { role: 'me', text, about: target?.name, mode, web: online };
+  const it = { role: 'it', mode, steps: [], live: true };
   p.messages.push(me, it);
   if (!p.title) p.title = text.slice(0, 60);
-  const job = S.job = { stop: new AbortController(), it, drafts: 0, shownAt: 0 };
-  S.target = null; $('ask').value = ''; grow();
-  drawAll(); save(true); busy(true);
+  const job = S.job = { project: p, stop: new AbortController(), it, drafts: 0, shownAt: 0 };
+  // a section that is gone by now is looked for again
+  if (target && !component(page(p), target.name)) target = null;
+  if (working()) drawAll();
+  save(true, p); busy(true);
   try {
-    if (me.mode === 'ask') await answer(job, me);
-    else if (!page()) await write(job, me);
+    if (mode === 'ask') await answer(job, me);
+    else if (!page(p)) await write(job, me);
     else await change(job, me, target);
-  } catch (e) { if (e instanceof Stopped) it.note = me.mode === 'ask' ? 'Stopped.' : 'Stopped. The page is as it was.'; else { it.error = e.message; console.error(e); } }
+  } catch (e) { if (e instanceof Stopped) it.note = mode === 'ask' ? 'Stopped.' : 'Stopped. The page is as it was.'; else { it.error = e.message; console.error(e); } }
+  const stopped = job.stop.signal.aborted;
   it.live = false; it.looking = ''; S.job = null;
-  busy(false); save(true); drawAll();
-  if (me.mode === 'build') showPage(it.kind !== 'new');
+  save(true, p);
+  const here = p === S.project;
+  if (here) { drawAll(); if (mode === 'build') { showPage(it.kind !== 'new'); if (it.version && ['part', 'add'].includes(it.kind)) viewer.flash(it.steps[0]); } } else toast(`${p.title || 'The page'} is ${it.error ? 'not finished: ' + it.error : 'ready'}`, !!it.error);
+  // after a stop or a failure the person decides whether the rest still makes sense
+  if (stopped || it.error) S.paused = S.queue.length > 0; else if (S.queue.length) return proceed();
+  busy(false); drawQueue();
 }
+/** What waits for the model, above the composer: to be changed, moved forward or taken out. */
+function drawQueue() {
+  const box = $('queue'), other = S.job && !working() && S.job.project;
+  box.hidden = !other && !S.queue.length;
+  fill(box, other && h('div', { class: 'busy' }, h('span', null, `Writing “${other.title || 'a page'}”`), h('button', { type: 'button', onclick: () => openProject(other) }, 'Show'), h('button', { type: 'button', onclick: () => S.job?.stop.abort() }, 'Stop')),
+    S.paused && S.queue.length > 0 && h('div', { class: 'busy' }, h('span', null, 'The next requests are waiting.'), h('button', { type: 'button', class: 'go', onclick: proceed }, 'Go on')),
+    S.queue.map((q, i) => h('div', { class: 'wait' }, h('span', { class: 'num soft' }, i + 1), h('button', { type: 'button', class: 'words', title: 'Change this request', onclick: () => { if (q.project !== S.project) openProject(q.project); drop(q); setMode(q.mode); S.target = q.target; $('ask').value = q.text; grow(); drawChips(); $('ask').focus(); } }, q.project !== S.project && h('b', null, (q.project.title || 'New page') + ': '), q.text),
+      i > 0 && h('button', { type: 'button', 'aria-label': 'Do this one sooner', title: 'Do this one sooner', onclick: () => { [S.queue[i - 1], S.queue[i]] = [S.queue[i], S.queue[i - 1]]; drawQueue(); } }, '↑'), h('button', { type: 'button', 'aria-label': 'Take it out', title: 'Take it out', onclick: () => drop(q) }, '×'))));
+  drawSend();
+}
+function drop(q) { S.queue = S.queue.filter((x) => x !== q); if (!S.queue.length) S.paused = false; drawQueue(); }
 /** One continuation, with its time and tokens added to the reply being made. */
 async function call(job, prompt, { on, before = '', ...more } = {}) {
   const it = job.it, tokens = it.tokens || 0, seconds = it.seconds || 0;
@@ -225,32 +321,32 @@ const CSS_PART = { open: '\n```\n\nCSS rules for it:\n```css\n', limit: 1600 };
 const NOTHING = { text: '', lead: '', decided: '', photos: [] };
 /** With the Web switch on: ask the model what it needs, fetch it, and keep a record in the chat. */
 async function research(job, me) {
-  const it = job.it, links = web.links(me.text);
+  const it = job.it, p = job.project, links = web.links(me.text);
   if (!me.web) return NOTHING;
   it.looking = 'Deciding what to look up'; live();
-  const ask = web.plan(me.text, !page() && me.mode === 'build');
+  const ask = web.plan(me.text, !page(p) && me.mode === 'build');
   const start = `${turn(ask.system, ask.user)}<think>\nWhat must be looked up for this? `;
   const thought = await call(job, start, { stop: ['</think>'], limit: 100, temperature: 0.3 });
   const out = await call(job, start + thought.text.trim() + '\n</think>\n\n', { limit: 120, temperature: 0, grammar: ask.grammar });
   const plan = web.parsePlan(out.text);
   if (me.mode === 'ask') plan.photos = [];
-  it.looking = 'Looking up ' + ([...links.map((u) => new URL(u).host), ...plan.facts, ...plan.photos.map((p) => 'photos of ' + p)].join(', ') || 'nothing'); live();
-  const began = performance.now(), found = await web.lookUp({ ...plan, links, name: web.subject(me.text) || web.subject(S.project.messages[0]?.text || '') });
+  it.looking = 'Looking up ' + ([...links.map((u) => new URL(u).host), ...plan.facts, ...plan.photos.map((x) => 'photos of ' + x)].join(', ') || 'nothing'); live();
+  const began = performance.now(), found = await web.lookUp({ ...plan, links, name: web.subject(me.text) || web.subject(p.messages[0]?.text || '') });
   it.seconds += (performance.now() - began) / 1000; it.looking = '';
   it.web = { sources: found.sources.map(({ title, url }) => ({ title, url })), photos: found.photos.map(({ title, page }) => ({ title, url: page })), failed: found.failed };
   live();
-  const kept = S.project.photos || [], from = kept.length;
-  if (found.photos.length) S.project.photos = [...kept, ...found.photos];
+  const kept = p.photos || [], from = kept.length;
+  if (found.photos.length) p.photos = [...kept, ...found.photos];
   if (me.mode === 'build' && found.sources.length) it.note = 'Check hours, prices and dates before you share this: the model sometimes adds details its sources do not have.';
-  return { text: web.webPrompt(found, from), lead: web.lead(found, from), decided: web.decided(found, from), from, photos: found.photos.map((p, i) => ({ ...p, n: from + i + 1 })) };
+  return { text: web.webPrompt(found, from), lead: web.lead(found, from), decided: web.decided(found, from), from, photos: found.photos.map((x, i) => ({ ...x, n: from + i + 1 })) };
 }
 
 /** A whole new page, shown section by section as it is written. */
 async function write(job, me) {
   const it = job.it; it.kind = 'new';
-  cover('writing');
-  const extra = await research(job, me);
-  const charts = setting.get('charts', true), data = S.project.data;
+  if (working()) cover('writing');
+  const extra = withOwn(job.project, await research(job, me));
+  const charts = setting.get('charts', true), data = job.project.data;
   let prompt = `${turn(...P.brief({ text: [me.text, extra.text].filter(Boolean).join('\n\n'), data, style: opt.style, charts, compact: setting.get('compact', false) }))}<think>\n`;
   if (opt.thinking) {
     const lead = extra.lead + P.lead({ data });
@@ -284,11 +380,18 @@ async function write(job, me) {
     finish(job, last, me.text, 'stopped');
   }
 }
+/** The person's own pictures come first, and count like photos that were looked up. */
+function withOwn(p, extra) {
+  const mine = (p.photos || []).map((x, i) => ({ ...x, n: i + 1 })).filter((x) => x.own);
+  if (!mine.length) return extra;
+  const own = { sources: [], photos: mine };
+  return { ...extra, text: [extra.text, web.webPrompt(own)].filter(Boolean).join('\n\n'), lead: extra.lead + web.lead(own), decided: web.decided(own) + extra.decided, photos: [...mine, ...extra.photos] };
+}
 /** The page, with a section of the photos that were looked up when it placed none. */
-function withPhotos(text, { photos, from }) {
+function withPhotos(text, { photos }) {
   const { html, complete: whole } = extractHtml(text);
   if (!whole || !photos.length || /<Photo\b/.test(html) || photos.some((p) => html.includes(p.url)) || /photo-\d+\.jpg/.test(html)) return text;
-  const own = web.photoSection(from, photos.length);
+  const own = web.photoSection(photos.map((x) => x.n));
   return P.applyAdd(html, own.jsx, own.css, 'Add photographs')?.html || text;
 }
 function progress(job, text) {
@@ -296,37 +399,41 @@ function progress(job, text) {
   if (!html) return;
   const it = job.it, names = components(html);
   it.steps = ['Styles', ...names].filter((_, i) => i === 0 || findScript(html));
-  if (S.tab === 'code' && !code.dirty() && performance.now() - job.shownAt > 400) { code.set(html, true); job.shownAt = performance.now(); }
+  if (working() && S.tab === 'code' && !code.dirty() && performance.now() - job.shownAt > 400) { code.set(html, true); job.shownAt = performance.now(); }
   // a new draft each time another section is complete, but not more often than every 3 seconds
   if (names.length <= (job.names || 0) || performance.now() - (job.draftAt || -9e9) < 3000) return;
   const d = draft(html);
   if (!d || d.done || d.sections.length <= job.drafts) return;
   job.names = names.length; job.draftAt = performance.now();
-  if (!viewer.show(web.placePhotos(d.html, S.project.photos), S.project, { quiet: true }).error) { if (!job.drafts) cover('draft'); job.drafts = d.sections.length; }
+  job.draft = web.placePhotos(d.html, job.project.photos);
+  if (!working()) job.drafts = d.sections.length;
+  else if (!viewer.show(job.draft, job.project, { quiet: true }).error) { if (!job.drafts) cover('draft'); job.drafts = d.sections.length; }
 }
 /** Keep what was written: the page, or the sections that were ready when it ended early. */
 function finish(job, text, label, how) {
   const it = job.it, { html, complete: whole } = extractHtml(text);
-  if (whole) { made(it, html, label); it.steps = components(html).filter((n) => n !== 'App'); return; }
+  if (whole) { made(job, html, label); it.steps = components(html).filter((n) => n !== 'App'); return; }
   const d = html && draft(html);
   if (d && !d.done && compile(findScript(d.html).code, window.Babel).js) {
-    made(it, d.html, label + ' (unfinished)'); it.steps = d.sections;
+    made(job, d.html, label + ' (unfinished)'); it.steps = d.sections;
     it.note = how === 'stopped' ? 'Stopped. The finished sections were kept.' : 'The model ended before the page did. The finished sections were kept.';
   } else if (how === 'stopped') it.note = it.error ? '' : 'Stopped.';
   else it.error = html ? 'The page ended before any section was finished. Try again, or ask for a smaller page.' : 'The model answered without a page. Try again, or say what kind of page it should be.';
 }
-function made(it, html, label) {
-  html = web.placePhotos(dropOwnParts(html, [...P.partsOf(S.project.data).names, ...(S.project.photos?.length ? ['Photo'] : [])]), S.project.photos);
+function made(job, html, label) {
+  const { it, project: p } = job;
+  html = web.placePhotos(dropOwnParts(html, [...P.partsOf(p.data).names, ...(p.photos?.length ? ['Photo'] : [])]), p.photos);
   // a slip of one character is put right here: the model would copy it
   const fixed = compile(findScript(html)?.code || '', window.Babel).error && repair(html, window.Babel);
   if (fixed) { html = fixed.html; it.note = [it.note, 'A small slip in the code was put right.'].filter(Boolean).join(' '); }
-  addVersion(html, label); it.version = S.project.versions.at(-1).id;
+  addVersion(html, label, p); it.version = p.versions.at(-1).id;
 }
 
 /** A change, made as small as it can be: one section, a new section, or the CSS. The whole page is written again only when that fails. */
 async function change(job, me, target) {
-  const it = job.it, html = page(), data = S.project.data;
-  const extra = await research(job, me), wish = [extra.text, me.text].filter(Boolean).join('\n\n');
+  const it = job.it, p = job.project, html = page(p), data = p.data, broken = !!compile(findScript(html)?.code || '', window.Babel).error;
+  const extra = await research(job, me), own = /photo|picture|image|logo/i.test(me.text) ? withOwn(p, NOTHING).text : '';
+  const wish = [extra.text, own, me.text].filter(Boolean).join('\n\n');
   let where = target?.name;
   if (!where) {
     it.steps = ['Finding the section']; live();
@@ -365,7 +472,7 @@ async function change(job, me, target) {
       if (next && next !== html) break;
     }
   }
-  if (next && next !== html && (!compile(findScript(next)?.code || '', window.Babel).error || repair(next, window.Babel)?.clean || (S.broken && where !== 'STYLE'))) return made(it, next, me.text);
+  if (next && next !== html && (!compile(findScript(next)?.code || '', window.Babel).error || repair(next, window.Babel)?.clean || (broken && where !== 'STYLE'))) return made(job, next, me.text);
 
   if (!all) console.info('Small change not used:', where, got ? (next === html ? 'nothing changed' : next ? compile(findScript(next)?.code || '', window.Babel).error : 'could not be put back') : 'too long', got);
   it.note = all ? 'A new part changes several places of this page, so the whole page was written again.' : 'A small change did not work out, so the whole page was written again.';
@@ -375,20 +482,16 @@ async function change(job, me, target) {
   const before = '<!doctype html>\n<html lang="en">\n';
   const out = await call(job, `${turn(system, user)}<think>\n${lead} ${thought.text.trim()}\n</think>\n\n${before}`, { before, temperature: 0.3, limit: Math.round(html.length / 2), done: (raw) => /<\/html>/i.test(raw) || circles(raw), on: (t) => { const n = components(t); if (n.length) it.steps = n; } });
   const again = extractHtml(out.text);
-  if (again.complete && again.html !== html) return made(it, again.html, me.text);
+  if (again.complete && again.html !== html) return made(job, again.html, me.text);
   it.note = ''; it.error = 'The model could not make this change. The page is as it was. Point at the part to change, or say it another way.';
 }
 async function answer(job, me) {
   const it = job.it, extra = await research(job, me);
-  const past = S.project.messages.slice(0, -2).filter((m) => m.mode === 'ask' && m.text).slice(-6).map((m) => m.text);
+  const past = job.project.messages.slice(0, -2).filter((m) => m.mode === 'ask' && m.text).slice(-6).map((m) => m.text);
   if (past.length % 2) past.shift();
-  await call(job, turn(P.askSystem(page(), S.project.data), ...past, [extra.text, me.text].filter(Boolean).join('\n\n')) + '<think>\n\n</think>\n\n', { limit: 1200, on: (t) => { it.text = t; } });
+  await call(job, turn(P.askSystem(page(job.project), job.project.data), ...past, [extra.text, me.text].filter(Boolean).join('\n\n')) + '<think>\n\n</think>\n\n', { limit: 1200, on: (t) => { it.text = t; } });
 }
-function busy(on) {
-  const b = $('send'); b.classList.toggle('stop', on); b.classList.toggle('go', !on);
-  drawSend(); if (native) tell('busy', { on });
-  $('older').disabled = on; $('newer').disabled = on;
-}
+function busy(on) { drawSend(); drawVersions(); if (native) tell('busy', { on }); }
 
 // ---------------------------------------------------------------- the conversation
 
@@ -416,15 +519,14 @@ function reply(m) {
   if (m.note) el.append(h('p', { class: 'soft' }, m.note));
   if (m.error) el.append(h('p', { class: 'oops' }, m.error));
   if (m.error && !m.live) el.append(h('div', { class: 'plain' }, h('button', { onclick: () => again(m) }, 'Try again')));
+  if (!m.live && !S.job && m === S.project.messages.at(-1) && m.version && !m.error) el.append(h('div', { class: 'ideas' }, ideas(page()).map((x) => h('button', { type: 'button', onclick: () => { setMode('build'); $('ask').value = x.ask; grow(); drawSend(); $('ask').focus(); } }, x.title))));
   if (m.tokens) el.append(h('div', { class: 'meta num' }, `${clock(m.seconds || 0)}, ${fmt(m.tokens)} tokens${m.speed ? `, ${fmt(m.speed)} a second` : ''}`));
   return el;
 }
 function again(m) {
-  if (S.job) return;
   const list = S.project.messages, me = list[list.indexOf(m) - 1];
   list.splice(list.indexOf(m) - 1, 2);
-  S.target = me.about ? { name: me.about, tag: '', classes: [], text: '' } : null;
-  setMode(me.mode); submit(me.text);
+  drawMessages(false); submit(me.text, { mode: me.mode, target: me.about ? { name: me.about, tag: '', classes: [], text: '' } : null });
 }
 /** Paragraphs, lists, bold and code: all an answer needs. */
 function prose(text) {
@@ -449,7 +551,7 @@ function live() {
   if (frame) return;
   frame = setTimeout(() => {
     frame = 0;
-    if (!S.job) return;
+    if (!working()) return;
     const box = $('messages'), low = box.scrollHeight - box.scrollTop - box.clientHeight < 60, old = box.lastElementChild;
     // open while there is nothing else to see, unless the person decided otherwise
     const it = S.job.it, plan = 'details:not(.web)', wide = old?.querySelector(plan);
@@ -479,17 +581,22 @@ function setMode(m) {
   drawSend();
 }
 function drawSend() {
-  $('send').textContent = S.job ? 'Stop' : S.mode === 'ask' ? 'Ask' : page() ? 'Change' : 'Build';
-  $('ask').placeholder = S.mode === 'ask' ? 'Ask for ideas, wording or a second opinion' : S.target ? `What should change in ${S.target.name}?` : page() ? 'Describe a change, or use Point to pick a part' : 'Describe the page you want';
+  const b = $('send'), typed = $('ask').value.trim(), stop = working() && !typed;
+  b.textContent = stop ? 'Stop' : S.job ? 'Queue' : S.mode === 'ask' ? 'Ask' : page() ? 'Change' : 'Build';
+  b.title = S.job && typed ? 'Do this after what the model is doing now' : '';
+  b.classList.toggle('stop', stop); b.classList.toggle('go', !stop);
+  $('ask').placeholder = S.mode === 'ask' ? 'Ask for ideas, wording or a second opinion' : S.target ? `What should change in ${S.target.name}?` : S.job ? 'Type the next request: it waits for its turn' : page() ? 'Describe a change, or press Edit and click a part of the page' : 'Describe the page you want';
 }
 function drawChips() {
-  fill($('chips'), S.target && h('span', { class: 'chip target' }, h('span', null, S.target.name + (S.target.text ? `: ${S.target.text.slice(0, 34)}` : '')), h('button', { type: 'button', 'aria-label': 'Change the whole page instead', onclick: () => { S.target = null; drawChips(); } }, '×')),
-    Object.values(S.project.data).map((t) => h('span', { class: 'chip' }, h('span', null, `${t.file}, ${t.rows.length} rows`), h('button', { type: 'button', 'aria-label': 'Remove ' + t.file, onclick: () => { delete S.project.data[t.name]; save(); drawChips(); drawData(); } }, '×'))));
+  fill($('chips'), S.target && h('span', { class: 'chip target' }, h('span', null, S.target.name + (S.target.text ? `: ${S.target.text.slice(0, 34)}` : '')), h('button', { type: 'button', 'aria-label': 'Change the whole page instead', onclick: () => { S.target = null; if (S.editing) editing(true); drawChips(); } }, '×')),
+    Object.values(S.project.data).map((t) => h('span', { class: 'chip' }, h('span', null, `${t.file}, ${t.rows.length} rows`), h('button', { type: 'button', 'aria-label': 'Remove ' + t.file, onclick: () => { delete S.project.data[t.name]; save(); drawChips(); drawData(); } }, '×'))),
+    (S.project.photos || []).filter((x) => x.own).map((x) => h('span', { class: 'chip' }, h('img', { src: S.project.images[x.url], alt: '' }), h('span', null, x.title))));
   drawSend();
 }
 function grow() { const t = $('ask'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, innerHeight * 0.4) + 'px'; }
 async function attach(files) {
   for (const f of files) {
+    if (/^image\//.test(f.type)) { await addPicture(f); continue; }
     if (f.size > 8e6) { toast(`${f.name} is larger than 8 MB. Attach a smaller extract.`, true); continue; }
     try {
       const t = parseTable(await f.text(), f.name);
@@ -497,6 +604,19 @@ async function attach(files) {
     } catch (e) { toast(`${f.name} could not be read: ${e.message}`, true); }
   }
   save(); drawChips(); drawData();
+}
+
+/** A picture of the person's own, made small enough to travel inside the page. Resolves to its short name. */
+async function addPicture(file, listed = true) {
+  try {
+    const img = await createImageBitmap(file), k = Math.min(1, 1600 / Math.max(img.width, img.height)), c = h('canvas', { width: Math.round(img.width * k), height: Math.round(img.height * k) });
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    const p = S.project, kind = /png|svg|webp|gif/.test(file.type) && file.size < 600000 ? 'png' : 'jpeg';
+    p.images ??= {}; const name = `my-picture-${Object.keys(p.images).length + 1}.${kind === 'png' ? 'png' : 'jpg'}`;
+    p.images[name] = c.toDataURL('image/' + kind, 0.85);
+    if (listed) { p.photos = [...(p.photos || []), { url: name, title: file.name.replace(/\.\w+$/, '').replace(/[_-]+/g, ' '), credit: '', page: '', own: true }]; toast(page() ? 'Picture added. Say where it should go' : 'Picture added. The page will use it'); }
+    save(); drawChips(); return name;
+  } catch { toast(`${file.name} could not be opened as a picture.`, true); }
 }
 
 // ---------------------------------------------------------------- data tab
@@ -540,7 +660,7 @@ let root;
 
 code.changed((d) => { $('code-run').hidden = $('code-revert').hidden = !d; $('code-note').textContent = d ? 'Not in the preview yet' : page() ? '' : 'The source appears here when there is a page.'; });
 function runCode() {
-  if (S.job) return;
+  if (working()) return toast('Wait until the model has finished with this page.');
   const html = code.value();
   addVersion(html, 'Edited by hand'); save(true); drawVersions(); showPage(); drawTitle(); drawMessages(false);
 }
@@ -602,7 +722,7 @@ function setEngine(state) { Object.assign(engine, state); drawEngine(); drawMode
 const dlg = $('settings');
 function drawModel() {
   const box = $('model-choice'); if (!box || !engine.models) return;
-  fill(box, engine.models.map((m) => h('label', { class: 'opt' }, h('input', { type: 'radio', name: 'quant', checked: m.id === engine.quant, disabled: !!S.job, onchange: () => { dlg.close(); tell('model', { name: m.id }); } }), h('span', null, m.id === 'Q8_0' ? 'Full quality (Q8_0, 4.5 GB)' : 'Smaller and faster (Q4_K_M, 2.7 GB)', h('small', null, m.present ? '' : '  downloads when chosen')))));
+  fill(box, engine.models.map((m) => h('label', { class: 'opt' }, h('input', { type: 'radio', name: 'quant', checked: m.id === engine.quant, disabled: !!S.job || S.queue.length > 0, onchange: () => { dlg.close(); tell('model', { name: m.id }); } }), h('span', null, m.id === 'Q8_0' ? 'Full quality (Q8_0, 4.5 GB)' : 'Smaller and faster (Q4_K_M, 2.7 GB)', h('small', null, m.present ? '' : '  downloads when chosen')))));
 }
 function settings() {
   const check = (key, def, title, text) => h('label', { class: 'opt', style: 'margin-bottom:10px' }, h('input', { type: 'checkbox', checked: setting.get(key, def), onchange: (e) => setting.set(key, e.target.checked) }), h('span', null, title, h('br'), h('small', { class: 'soft' }, text)));
@@ -625,7 +745,7 @@ function settings() {
 // ---------------------------------------------------------------- wiring
 
 function drawTitle() { $('project-name').textContent = S.project.title || 'New page'; if (native) tell('title', { name: S.project.title }); else document.title = (S.project.title ? S.project.title + ' – ' : '') + 'Web Coder Studio'; }
-function drawAll() { drawTitle(); drawMessages(); drawChips(); drawVersions(); drawProblems(); drawData(); }
+function drawAll() { drawTitle(); drawMessages(); drawChips(); drawVersions(); drawProblems(); drawData(); drawQueue(); }
 function setTab(t) {
   S.tab = t;
   for (const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-selected', b.dataset.tab === t);
@@ -633,17 +753,19 @@ function setTab(t) {
   $('preview-tools').hidden = t !== 'preview';
   if (t === 'data') drawData();
   if (t === 'preview') viewer.fit();
+  drawHand();
 }
 const pops = { project: 'projects', colours: 'colour-list', version: 'version-list', export: 'export-list' };
 function closePops() { for (const [b, p] of Object.entries(pops)) { $(p).hidden = true; $(b).setAttribute('aria-expanded', false); } }
-for (const [b, p] of Object.entries(pops)) $(b).addEventListener('click', () => { const open = $(p).hidden; closePops(); if (open) { if (p === 'projects') drawProjects(); if (p === 'colour-list') { sitting = ''; drawColours(); const r = $(b).getBoundingClientRect(); $(p).style.left = r.left - $(b).closest('main').offsetLeft + 'px'; } $(p).hidden = false; $(b).setAttribute('aria-expanded', true); } });
+for (const [b, p] of Object.entries(pops)) $(b).addEventListener('click', () => { const open = $(p).hidden; closePops(); if (open) { if (p === 'projects') drawProjects(); if (p === 'colour-list') { drawColours(); const r = $(b).getBoundingClientRect(); $(p).style.left = r.left - $(b).closest('main').offsetLeft + 'px'; } $(p).hidden = false; $(b).setAttribute('aria-expanded', true); } });
 addEventListener('pointerdown', (e) => { if (!e.target.closest('.pop') && !Object.keys(pops).some((b) => $(b).contains(e.target))) closePops(); });
 addEventListener('blur', () => { if (document.activeElement?.tagName === 'IFRAME') closePops(); });
-addEventListener('keydown', (e) => { if (e.key === 'Escape') { closePops(); if ($('pick').getAttribute('aria-pressed') === 'true') picking(false); } });
+addEventListener('keydown', (e) => { if (e.key === 'Escape') { closePops(); if (S.editing && !e.target.closest?.('#composer')) editing(false); }
+  else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !e.target.closest?.('input,textarea')) { e.preventDefault(); e.shiftKey ? redo() : undo(); } });
 
-$('composer').addEventListener('submit', (e) => { e.preventDefault(); S.job ? S.job.stop.abort() : submit($('ask').value); });
-$('ask').addEventListener('input', grow);
-$('ask').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!S.job) submit($('ask').value); } });
+$('composer').addEventListener('submit', (e) => { e.preventDefault(); working() && !$('ask').value.trim() ? S.job.stop.abort() : submit($('ask').value); });
+$('ask').addEventListener('input', () => { grow(); drawSend(); });
+$('ask').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit($('ask').value); } });
 document.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
 document.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
 document.querySelectorAll('[data-width]').forEach((b) => b.addEventListener('click', () => { document.querySelectorAll('[data-width]').forEach((x) => x.setAttribute('aria-checked', x === b)); viewer.setWidth(+b.dataset.width); }));
@@ -655,9 +777,10 @@ $('attach').addEventListener('click', () => $('file').click());
 $('file').addEventListener('change', (e) => { attach([...e.target.files]); e.target.value = ''; });
 $('older').addEventListener('click', () => goVersion(S.project.current - 1));
 $('newer').addEventListener('click', () => goVersion(S.project.current + 1));
-$('pick').addEventListener('click', () => { if (!page() || S.job || S.broken) return toast('There is no finished page to point at yet.'); picking($('pick').getAttribute('aria-pressed') !== 'true'); });
+$('pick').addEventListener('click', () => editing(!S.editing));
+$('picture').addEventListener('change', async (e) => { const f = e.target.files[0], c = S.chosen; e.target.value = ''; const name = f && await addPicture(f, false); if (name && c) applyEdit((code) => hand.setAttribute(code, window.Babel, { start: c.s, name: 'src', value: name })); });
 $('zoom-in').addEventListener('click', viewer.zoomIn); $('zoom-out').addEventListener('click', viewer.zoomOut); $('zoom-now').addEventListener('click', viewer.zoomFit);
-$('reload').addEventListener('click', () => { if (!S.job) showPage(); });
+$('reload').addEventListener('click', () => { if (!working()) redraw(); });
 $('present').addEventListener('click', viewer.present);
 $('code-run').addEventListener('click', () => { runCode(); if (!S.broken) toast('Running your changes'); });
 $('code-revert').addEventListener('click', () => code.set(page()));
@@ -682,7 +805,7 @@ $('split').addEventListener('keydown', (e) => { const d = { ArrowLeft: -20, Arro
 window.studio = {
   engine: setEngine,
   pinch: (p) => { if (S.tab === 'preview') viewer.pinch(p); },
-  menu: (id) => ({ new: () => openProject(blank()), attach: () => $('file').click(), settings, preview: () => setTab('preview'), code: () => setTab('code'), data: () => setTab('data'), reload: () => $('reload').click(), pick: () => { setTab('preview'); $('pick').click(); }, present: () => { setTab('preview'); viewer.present(); }, zoomIn: viewer.zoomIn, zoomOut: viewer.zoomOut, zoomFit: viewer.zoomFit })[id]?.() ?? (['standalone', 'source', 'pdf', 'png', 'browser'].includes(id) && doExport(id)),
+  menu: (id) => ({ new: () => openProject(blank()), attach: () => $('file').click(), settings, preview: () => setTab('preview'), code: () => setTab('code'), data: () => setTab('data'), reload: () => $('reload').click(), pick: () => { setTab('preview'); $('pick').click(); }, present: () => { setTab('preview'); viewer.present(); }, zoomIn: viewer.zoomIn, zoomOut: viewer.zoomOut, zoomFit: viewer.zoomFit, undo, redo })[id]?.() ?? (['standalone', 'source', 'pdf', 'png', 'browser'].includes(id) && doExport(id)),
 };
 
 setChat(setting.get('chat', 400));

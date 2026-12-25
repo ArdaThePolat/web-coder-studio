@@ -23,13 +23,15 @@
   <div id="projects" class="pop" hidden></div>
   <div id="messages" aria-live="polite"></div>
   <div id="engine" hidden></div>
+  <div id="queue" hidden></div>
   <form id="composer">
     <div id="chips"></div>
     <textarea id="ask" rows="3" aria-label="Your request"></textarea>
     <div class="row">
-      <button type="button" id="attach" title="Attach a CSV or JSON file (or drop it anywhere)">Attach data</button>
+      <button type="button" id="attach" title="Attach a CSV or JSON file, or pictures of your own (or drop them anywhere)">Attach</button>
       <button type="button" id="web" aria-pressed="false" title="Let it look up facts and photos on the web">Web</button>
-      <input type="file" id="file" accept=".csv,.tsv,.json,.txt" multiple hidden>
+      <input type="file" id="file" accept=".csv,.tsv,.json,.txt,image/*" multiple hidden>
+      <input type="file" id="picture" accept="image/*" hidden>
       <div class="seg" role="radiogroup" aria-label="What to do with the request">
         <button type="button" role="radio" data-mode="build" aria-checked="true" title="Make or change the page">Build</button>
         <button type="button" role="radio" data-mode="ask" aria-checked="false" title="Get an answer in words; the page stays as it is">Ask</button>
@@ -53,7 +55,7 @@
         <button role="radio" data-width="768" aria-checked="false" title="768 px wide">Tablet</button>
         <button role="radio" data-width="390" aria-checked="false" title="390 px wide">Phone</button>
       </div>
-      <button id="pick" aria-pressed="false" title="Click a part of the page to change only that part (⇧⌘P)">Point</button>
+      <button id="pick" aria-pressed="false" title="Change the page by hand: click a part, double-click text (⇧⌘P)">Edit</button>
       <button id="colours" aria-haspopup="true" aria-expanded="false" title="Change the page's colours by hand">Colours</button>
       <button id="reload" title="Reload the page (⌘R)">Reload</button>
       <button id="present" title="Full screen (⇧⌘F)">Present</button>
@@ -68,6 +70,7 @@
     <div id="export-list" class="pop right" hidden></div>
   </header>
   <section id="tab-preview" role="tabpanel" aria-label="Preview">
+    <div id="hand" role="toolbar" aria-label="Change the chosen part" hidden></div>
     <div id="stage">
       <div id="pan"><div id="sheet"></div></div>
       <div id="cover"></div>

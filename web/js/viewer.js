@@ -2,6 +2,7 @@
 import { $, h } from './dom.js';
 import { build, source } from './page.js';
 import { partsOf } from './prompt.js';
+import { marks } from './edit.js';
 
 const text = (f) => fetch(f).then((r) => r.text());
 const [charts, reporter, react, dom, chart] = await Promise.all(['js/charts.js', 'js/frame.js', 'vendor/react.production.min.js', 'vendor/react-dom.production.min.js', 'vendor/chart.umd.min.js'].map(text));
@@ -16,11 +17,15 @@ export const runsInApp = () => { inApp = true; };
 /** What a page of this project needs: its tables and its photos. */
 const supplies = ({ data: tables, photos }) => ({ Babel: window.Babel, charts, data: Object.fromEntries(Object.values(tables).map((t) => [t.name, t.rows])), parts: partsOf(tables, photos) });
 
+/** The person's own pictures go in last, in place of their short names: the source stays readable. */
+const embed = (html, { images = {} }) => Object.entries(images).reduce((t, [name, url]) => t.replaceAll(name, url), html);
+
 /** Show a page. Returns { error } when it does not compile. quiet: a draft, whose errors are not news. */
 export function show(html, project, { quiet = false, keep = true } = {}) {
   const head = `<script>${inApp ? 'window.__studioApp=1;' : ''}${reporter.replace(/<\/script/gi, '<\\/script')}</script>`;
-  const out = build(html, { ...supplies(project), lib, head });
+  const out = build(html, { ...supplies(project), lib, head, plugins: quiet ? [] : [marks] });
   if (out.error) return out;
+  out.html = embed(out.html, project);
   if (loading) drop(loading);
   const name = 'page' + ++seq;
   const url = URL.createObjectURL(new Blob([out.html], { type: 'text/html' }));
@@ -39,9 +44,17 @@ function swap() {
   shown.el.contentWindow?.postMessage({ studio: 'scroll', y: shown.y }, '*');
   if (old) drop(old);
   fit();
+  if (hands.on) edit(true);
+  if (hands.flash) { tell({ studio: 'flash', name: hands.flash }); hands.flash = ''; }
 }
+// changing by hand: whether it is on, and which part is chosen, for the next page too
+const hands = { on: false, s: null, nth: 0, flash: '' };
+export function edit(yes) { hands.on = yes; if (!yes) hands.s = null; tell({ studio: 'pick', on: yes }); if (yes && hands.s !== null) tell({ studio: 'choose', s: hands.s, nth: hands.nth }); }
+export function chosen(c) { hands.s = c ? c.s : null; hands.nth = c?.nth || 0; }
+/** Light up the section that changed, once the page is there. */
+export function flash(name) { if (loading) hands.flash = name; else tell({ studio: 'flash', name }); }
+export const say = (what) => { shown?.el.focus(); tell({ studio: what }); };
 export function clear() { if (loading) drop(loading); if (shown) drop(shown); shown = loading = null; scroll = 0; }
-export const pick = (yes) => shown?.el.contentWindow?.postMessage({ studio: 'pick', on: yes }, '*');
 export const vars = (v) => shown?.el.contentWindow?.postMessage({ studio: 'vars', vars: v }, '*');
 export const present = () => { const f = shown?.el; if (f) { f.requestFullscreen().catch(() => {}); f.focus(); } };
 
@@ -56,9 +69,9 @@ addEventListener('message', (e) => {
 });
 
 /** One file that works offline: React and the compiled page, no Babel. */
-export const standalone = (html, project) => build(html, { ...supplies(project), lib });
+export const standalone = (html, project) => { const out = build(html, { ...supplies(project), lib }); return out.error ? out : { html: embed(out.html, project) }; };
 /** The page as written, with what it needs written into it. */
-export const plain = (html, project) => source(html, supplies(project));
+export const plain = (html, project) => embed(source(html, supplies(project)), project);
 
 // The frame keeps the chosen width and is scaled to the pane. Zooming scales it further: the page
 // keeps its layout, so nothing reflows under the fingers. Zoomed out, the frame gets taller and

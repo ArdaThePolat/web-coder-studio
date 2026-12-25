@@ -18,3 +18,19 @@ export const sampleData = {
     return { name: 'shop_sales', file: 'shop-sales-sample.csv', rows };
   },
 };
+
+/** What often comes next: requests this model handles well, and only for what the page does not have yet. */
+export function ideas(html) {
+  const has = (re) => re.test(html), deck = /@page[^{]*\{[^}]*landscape/i.test(html);
+  return (deck ? [
+    !has(/next steps?/i) && { title: 'Add next steps', ask: 'Add a slide with three next steps before the last slide' },
+    { title: 'Shorter headline', ask: 'Make the headline on the first slide shorter and more direct' },
+    !has(/source|assumption/i) && { title: 'Add sources', ask: 'Add a slide with the sources and assumptions behind the figures' },
+  ] : [
+    !has(/type="email"|contact/i) && { title: 'Add contact details', ask: 'Add a section with contact details: address, phone and email, clearly marked as placeholders' },
+    !has(/faq|frequently asked|questions/i) && { title: 'Add questions and answers', ask: 'Add a section with four frequently asked questions and short answers' },
+    !has(/testimonial|“[^”]{30,}”/i) && { title: 'Add quotes', ask: 'Add a section with two short customer quotes, marked as examples' },
+    !has(/how it works|step (?:1|one)/i) && { title: 'Add steps', ask: 'Add a section that explains how it works in three steps' },
+    { title: 'Stronger headline', ask: 'Make the headline shorter and more direct' },
+  ]).filter(Boolean).slice(0, 3);
+}

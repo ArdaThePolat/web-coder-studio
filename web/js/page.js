@@ -45,9 +45,9 @@ export function titleOf(html) {
 }
 
 /** Compile JSX. Returns { js } or { error: { message, line, column } }, the line counted in `code`. */
-export function compile(code, Babel) {
+export function compile(code, Babel, plugins = []) {
   try {
-    return { js: Babel.transform(code, { presets: ['react'], filename: 'page.jsx', compact: false }).code };
+    return { js: Babel.transform(code, { presets: ['react'], plugins, filename: 'page.jsx', compact: false }).code };
   } catch (e) {
     const message = String(e.message).replace(/^\/?page\.jsx: /, '').split('\n')[0].replace(/ \(\d+:\d+\)$/, '');
     return { error: { message, line: e.loc?.line || 0, column: e.loc?.column || 0 } };
@@ -124,14 +124,14 @@ function needs(code, { Babel, charts, data, parts, chartLib }) {
 /**
  * A page that runs without Babel: { html } or { error }.
  *   lib(name)  the <script> tag for 'react' | 'dom' | 'chart' (a local URL or the code itself)
- *   head       markup to put first (the preview's reporter)
+ *   head       markup to put first (the preview's reporter);  plugins  for Babel (the preview's marks)
  *   charts     source of charts.js;  data  the attached tables' rows
  *   parts      { names, code }: ready components for the data, loaded when the page places one
  */
-export function build(html, { Babel, lib, charts = '', data = {}, parts = NONE, head = '' }) {
+export function build(html, { Babel, lib, charts = '', data = {}, parts = NONE, head = '', plugins = [] }) {
   const s = findScript(html);
   if (!s) return { html: intoHead(html, head) };
-  const out = compile(s.code, Babel);
+  const out = compile(s.code, Babel, plugins);
   if (out.error) {
     const before = html.slice(0, s.from).split('\n').length - 1;
     return { error: { ...out.error, line: out.error.line + before } };

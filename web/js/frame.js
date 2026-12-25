@@ -43,7 +43,7 @@
   // links out open in the browser, not inside the preview
   addEventListener('click', (e) => {
     const a = e.target.closest?.('a[href]');
-    if (!a || picking || e.defaultPrevented) return;
+    if (!a || e.defaultPrevented) return;
     const raw = a.getAttribute('href');
     if (raw.startsWith('#')) return;
     if (/^(https?:|mailto:|tel:)/i.test(a.href) && !a.href.startsWith('blob:')) { e.preventDefault(); if (/^https?:/i.test(raw)) send('link', { url: a.href }); }
@@ -70,8 +70,9 @@
   };
   if (!window.__studioApp) addEventListener('wheel', wheel, { passive: false });
 
-  // point at something: outline it, and say which React component drew it
-  let picking = false, box;
+  // Changing the page by hand: point to outline, click to choose, double-click text to type over it.
+  // The studio does the changing, in the source; this only says what was meant (data-s: see edit.js).
+  let picking = false, hover, chosen, tag, it = null, typing = null;
   const owner = (el) => {
     for (let n = el; n; n = n.parentElement) {
       const key = Object.keys(n).find((k) => k.startsWith('__reactFiber$'));
@@ -82,41 +83,88 @@
     }
     return '';
   };
-  const move = (e) => {
-    const r = e.target.getBoundingClientRect();
-    Object.assign(box.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
-    box.dataset.name = owner(e.target);
-    box.firstChild.textContent = owner(e.target) || e.target.tagName.toLowerCase();
+  const part = (el) => el?.closest?.('[data-s]');
+  const twins = (el) => [...document.querySelectorAll(`[data-s="${el.dataset.s}"]`)];
+  const words = (el) => [...el.childNodes].filter((n) => n.nodeType === 3 && n.data.trim());
+  const place = (box, el) => { const r = el.getBoundingClientRect(); Object.assign(box.style, { display: 'block', left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' }); };
+  const follow = () => { if (!picking) return; if (it && !it.isConnected) it = null; if (it && !typing) place(chosen, it); else chosen.style.display = 'none'; requestAnimationFrame(follow); };
+  const choose = (el, quiet) => {
+    it = el; hover.style.display = 'none';
+    if (!el) { if (!quiet) send('picked', { none: true }); return; }
+    const s = getComputedStyle(el), cls = typeof el.className === 'string' ? el.className.trim().split(/\s+/).filter(Boolean) : [];
+    tag.textContent = owner(el) || el.tagName.toLowerCase();
+    send('picked', { quiet, component: owner(el), tag: el.tagName.toLowerCase(), classes: cls.slice(0, 4), text: (el.innerText || el.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ').slice(0, 140),
+      s: +el.dataset.s, nth: twins(el).indexOf(el), of: twins(el).length, words: words(el).length > 0, up: !!part(el.parentElement),
+      style: { fontSize: parseFloat(s.fontSize), bold: +s.fontWeight >= 600, color: s.color, background: s.backgroundColor, textAlign: s.textAlign } });
   };
-  const pick = (e) => {
-    e.preventDefault(); e.stopImmediatePropagation();
-    const el = e.target, cls = typeof el.className === 'string' ? el.className.trim().split(/\s+/).filter(Boolean) : [];
-    send('picked', { component: owner(el), tag: el.tagName.toLowerCase(), classes: cls.slice(0, 4), text: (el.innerText || el.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ').slice(0, 140) });
-    stop();
+  const move = (e) => { const el = part(e.target); if (typing) return; if (el && el !== it) { place(hover, el); hover.firstChild.textContent = owner(el) || el.tagName.toLowerCase(); } else hover.style.display = 'none'; };
+  const pick = (e) => { if (typing?.el.contains(e.target)) return; e.preventDefault(); e.stopImmediatePropagation(); finish(true); window.focus(); choose(part(e.target)); };      // focus: Enter, Delete and ⌘Z are for the chosen part
+  const again = (e) => { if (typing?.el.contains(e.target)) return; e.preventDefault(); e.stopImmediatePropagation(); const el = part(e.target); if (el) type(el, e.clientX, e.clientY); };
+  const block = (e) => { if (typing?.el.contains(e.target)) return; e.preventDefault(); e.stopImmediatePropagation(); };
+
+  /** Type over one piece of text. Enter or a click elsewhere keeps it, Escape does not. */
+  function type(el, x, y) {
+    const list = words(el); if (!list.length) return send('notext');
+    const at = x === undefined ? null : document.caretRangeFromPoint?.(x, y)?.startContainer, node = list.includes(at) ? at : list[0];
+    const was = node.data.replace(/\s+/g, ' ').trim(), same = twins(el).flatMap(words).filter((n) => n.data.replace(/\s+/g, ' ').trim() === was);
+    const field = document.createElement('span'); field.contentEditable = 'plaintext-only';
+    field.style.cssText = 'outline:2px solid #e5482d;outline-offset:3px;border-radius:1px;cursor:text;min-width:1ch;display:inline-block;white-space:pre-wrap;user-select:text;-webkit-user-select:text';
+    node.replaceWith(field); field.textContent = was; typing = { el: field, node, was, s: +el.dataset.s, nth: same.indexOf(node), of: same.length };
+    choose(el, true); hover.style.display = 'none';
+    field.focus(); getSelection().selectAllChildren(field);
+  }
+  function finish(keep) {
+    if (!typing) return;
+    const { el, node, was, s, nth, of } = typing, now = el.textContent.replace(/\s+/g, ' ').trim(); typing = null;
+    el.replaceWith(node);
+    if (!keep || now === was) return;
+    if (!now) return send('empty');
+    node.data = node.data.replace(node.data.trim(), () => now);      // seen at once; the page is drawn again from its source
+    send('typed', { s, was, now, nth, of });
+  }
+  const keys = (e) => {
+    if (typing) { e.stopImmediatePropagation(); if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); finish(true); } else if (e.key === 'Escape') { e.preventDefault(); finish(false); } return; }
+    const meta = e.metaKey || e.ctrlKey;
+    if (e.key === 'Escape') { e.preventDefault(); if (it) choose(null); else { stop(); send('unpick'); } }
+    else if (it && e.key === 'Enter') { e.preventDefault(); type(it); }
+    else if (it && (e.key === 'Delete' || e.key === 'Backspace')) { e.preventDefault(); send('key', { key: 'delete' }); }
+    else if (it && meta && e.key.toLowerCase() === 'd') { e.preventDefault(); send('key', { key: 'duplicate' }); }
+    else if (it && e.altKey && /^Arrow(Up|Down)$/.test(e.key)) { e.preventDefault(); send('key', { key: e.key === 'ArrowUp' ? 'up' : 'down' }); }
+    else if (meta && e.key.toLowerCase() === 'z') { e.preventDefault(); send('key', { key: e.shiftKey ? 'redo' : 'undo' }); }
   };
-  const esc = (e) => { if (e.key === 'Escape') { stop(); send('unpick'); } };
-  const block = (e) => { e.preventDefault(); e.stopImmediatePropagation(); };
+  const HEAR = [['mousemove', move], ['click', pick], ['dblclick', again], ['keydown', keys], ['mousedown', block], ['pointerdown', block], ['pointerup', block], ['mouseup', block], ['submit', block]];
   function stop() {
     if (!picking) return;
-    picking = false; box.remove(); document.documentElement.style.cursor = '';
-    removeEventListener('mousemove', move, true); removeEventListener('click', pick, true); removeEventListener('keydown', esc, true);
-    removeEventListener('mousedown', block, true); removeEventListener('pointerdown', block, true);
+    finish(true); picking = false; it = null; hover.remove(); chosen.remove(); document.documentElement.style.cursor = '';
+    for (const [n, f] of HEAR) removeEventListener(n, f, true);
   }
   function start() {
     if (picking) return;
     picking = true;
-    box = document.createElement('div');
-    box.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;outline:2px solid #e5482d;background:rgba(229,72,45,.08);border-radius:2px';
-    const tag = document.createElement('span');
-    tag.style.cssText = 'position:absolute;left:-2px;top:-22px;background:#e5482d;color:#fff;font:600 11px/20px -apple-system,system-ui,sans-serif;padding:0 7px;border-radius:3px;white-space:nowrap';
-    box.append(tag); document.documentElement.append(box); document.documentElement.style.cursor = 'crosshair';
-    addEventListener('mousemove', move, true); addEventListener('click', pick, true); addEventListener('keydown', esc, true);
-    addEventListener('mousedown', block, true); addEventListener('pointerdown', block, true);
+    const box = (css) => { const d = document.createElement('div'), l = document.createElement('span'); d.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;border-radius:2px;display:none;box-sizing:border-box;' + css; l.style.cssText = 'position:absolute;left:-2px;top:-22px;background:#e5482d;color:#fff;font:600 11px/20px -apple-system,system-ui,sans-serif;padding:0 7px;border-radius:3px;white-space:nowrap;letter-spacing:0;text-transform:none'; d.append(l); document.documentElement.append(d); return d; };
+    hover = box('outline:1px solid #e5482d;background:rgba(229,72,45,.06)'); chosen = box('outline:2px solid #e5482d'); tag = chosen.firstChild;
+    document.documentElement.style.cursor = 'default';
+    for (const [n, f] of HEAR) addEventListener(n, f, true);
+    follow();
+  }
+  /** Show where something changed: scroll there and light it up for a moment. */
+  function flash(name) {
+    const el = [...document.querySelectorAll('[data-s]')].find((x) => owner(x) === name && x.getClientRects().length);
+    if (!el) return;
+    const r = el.getBoundingClientRect(), still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (r.top < 0 || r.top > innerHeight * 0.7) scrollBy({ top: r.top - innerHeight * 0.15, behavior: still ? 'instant' : 'smooth' });
+    const lit = document.createElement('div'); lit.style.cssText = 'position:fixed;z-index:2147483646;pointer-events:none;border-radius:4px;box-shadow:0 0 0 3px #e5482d;transition:opacity .5s';
+    document.documentElement.append(lit);
+    const end = performance.now() + 1500, go = () => { place(lit, el); if (performance.now() > end) lit.style.opacity = 0; performance.now() < end + 500 && el.isConnected ? requestAnimationFrame(go) : lit.remove(); }; go();
   }
 
   addEventListener('message', (e) => {
     if (e.source !== parent) return;
     if (e.data?.studio === 'pick') e.data.on ? start() : stop();
+    if (e.data?.studio === 'choose' && picking) { const all = document.querySelectorAll(`[data-s="${+e.data.s}"]`); choose(all[e.data.nth] || all[0] || null, true); }
+    if (e.data?.studio === 'wider' && it) { const up = part(it.parentElement); if (up) choose(up); }
+    if (e.data?.studio === 'type' && it) type(it);
+    if (e.data?.studio === 'flash') flash(e.data.name);
     if (e.data?.studio === 'scroll') scrollTo(0, e.data.y);
     if (e.data?.studio === 'zoomed' && e.data.on !== zoomed) {
       zoomed = e.data.on;

@@ -95,6 +95,53 @@ const parts = {
     ok('with a word about checking them', /Check hours, prices and dates/.test(await g.text('#messages'))); await g.shot('web');
     ok('nothing went wrong in the studio', !g.errors.length, g.errors.join());
   },
+  async hand() {
+    const g = await studio(); await g.submit('Make a page'); await g.version(1); await g.shown('Save a note'); await wait(600);
+    const box = async (sel, n = 0) => { const f = await (await g.$('#sheet iframe')).boundingBox(), r = await g.frame2().evaluate((s, n) => { const b = document.querySelectorAll(s)[n].getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; }, sel, n); return [f.x + r[0], f.y + r[1]]; };
+    const click = async (sel, n = 0, count = 1) => { await g.mouse.click(...await box(sel, n), { count }); await wait(150); };
+    const press = async (label) => { await g.evaluate((l) => [...document.querySelectorAll('#hand button')].find((b) => b.ariaLabel === l || b.textContent === l).click(), label); await wait(900); };
+    const body = () => g.frame2().evaluate(() => document.body.innerText), src = () => g.$eval('#code-text', (e) => e.value);
+    await g.click('#pick'); await click('h1', 0, 2); await g.keyboard.type('Typed <by> {hand} & kept'); await g.shot('typing'); await g.keyboard.press('Enter'); await wait(900);
+    ok('double-click and type changes the words', (await body()).includes('Typed <by> {hand} & kept') && (await src()).includes('Typed &lt;by&gt; &#123;hand&#125; &amp; kept') && await g.text('#version') === 'Version 2 of 2', await g.text('#version'));
+    await click('h1'); await g.shot('chosen'); ok('a click chooses a part and names it', (await g.text('#hand')).startsWith('Hero h1') && (await g.text('#chips')).startsWith('Hero'), await g.text('#hand'));
+    const size = () => g.frame2().evaluate(() => parseFloat(getComputedStyle(document.querySelector('h1')).fontSize)), was = await size();
+    await press('Larger text'); await press('Larger text'); ok('A+ makes it larger, twice', await size() > was * 1.2, was + ' ' + await size());
+    await g.$eval('#hand .tint input', (e) => { e.value = '#aa0000'; e.dispatchEvent(new Event('change')); }); await wait(900);
+    ok('its colour can be chosen', await g.frame2().evaluate(() => getComputedStyle(document.querySelector('h1')).color) === 'rgb(170, 0, 0)');
+    ok('all of it is one version', await g.text('#version') === 'Version 2 of 2');
+    await press('Undo (⌘Z)'); await press('Undo (⌘Z)'); await press('Undo (⌘Z)'); ok('undo goes back step by step', await size() === was && (await body()).includes('Typed <by>'), await size());
+    await click('.hero p'); await g.keyboard.press('Escape'); await click('.panel h2'); await press('Wider'); ok('Wider chooses the part around it', (await g.text('#hand')).startsWith('SalesChart'), await g.text('#hand'));
+    await press('Move up (⌥↑)'); let t = await body(); ok('a section moves up', t.indexOf('Cups sold') < t.indexOf('Typed'), t.slice(0, 80));
+    await press('Move down (⌥↓)'); t = await body(); ok('and down again', t.indexOf('Cups sold') > t.indexOf('Typed'), t.slice(0, 80));
+    await g.frame2().evaluate(() => document.body.focus()); await click('.panel h2'); await g.keyboard.press('Backspace'); await wait(900); ok('Delete takes a part away', !(await body()).includes('Cups sold by month\n'), await body());
+    await g.keyboard.down('Meta'); await g.keyboard.press('z'); await g.keyboard.up('Meta'); await wait(900); ok('⌘Z in the page brings it back', (await body()).includes('Cups sold'));
+    await click('.notes button'); ok('the page’s own buttons rest while it is changed', (await body()).includes('Saved 0 times'));
+    await press('Done'); await click('.notes button'); ok('and work again afterwards', (await body()).includes('Saved 1 times'));
+    ok('nothing went wrong in the studio', !g.errors.length, g.errors.join());
+  },
+  async queue() {
+    const g = await studio(); await g.submit('Make a page slowly'); await wait(300);
+    ok('the button says Stop while it writes', await g.text('#send') === 'Stop'); await g.type('#ask', 'Say it slowly another way'); ok('and Queue once something is typed', await g.text('#send') === 'Queue');
+    await g.keyboard.press('Enter'); await g.submit('What would help?'); await wait(100); ok('requests wait in line', (await g.$$('#queue .wait')).length === 2); await g.shot('queue');
+    // another page meanwhile
+    await g.click('#new'); await wait(150); ok('another page can be opened while one is written', await g.text('#project-name') === 'New page' && /Writing “Make a page slowly”/.test(await g.text('#queue')), await g.text('#queue')); await g.shot('elsewhere');
+    await g.evaluate(() => [...document.querySelectorAll('#queue .busy button')].find((b) => b.textContent === 'Show').click()); await wait(200); ok('Show goes back to it', /Make a page slowly|Harbour/.test(await g.text('#project-name')) && await g.text('#send') === 'Stop');
+    await g.evaluate(() => [...document.querySelectorAll('#queue [aria-label="Take it out"]')].at(-1).click()); ok('one can be taken out', (await g.$$('#queue .wait')).length === 1);
+    await g.waitForFunction(() => document.querySelector('#version').textContent === 'Version 2 of 2' && document.querySelector('#send').textContent === 'Change', { timeout: 45000 });
+    ok('the next one follows by itself', await g.shown('Changed by the mock') && await g.$eval('#queue', (q) => q.hidden));
+    await g.submit('Say it slowly, in blue'); await g.submit('Say it again in green'); await g.$eval('#ask', (e) => { e.value = ''; }); await g.click('#send'); await wait(500);
+    ok('stopping pauses the line', /The next requests are waiting/.test(await g.text('#queue')) && await g.text('#version') === 'Version 2 of 2', await g.text('#queue'));
+    await g.click('#queue .go'); await g.version(3); ok('Go on takes it up again', true);
+    ok('nothing went wrong in the studio', !g.errors.length, g.errors.join());
+  },
+  async pictures() {
+    const g = await studio(), file = path.join(os.tmpdir(), 'my_team-photo.png'); fs.writeFileSync(file, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAE0lEQVR4nGN46qELRAz8ZXlABAAjxwSb2DxQpAAAAABJRU5ErkJggg==', 'base64'));
+    await (await g.$('#file')).uploadFile(file); await g.waitForFunction(() => document.querySelector('#chips').innerText.includes('my team photo'));
+    await g.submit('A page about us'); await g.version(1); await wait(700);
+    ok('a picture of one’s own is in the page', await g.frame2().evaluate(() => { const i = document.querySelector('figure img'); return i?.src.startsWith('data:image/png') && i.naturalWidth === 2; }), await g.text('#cover'));
+    ok('and its source stays short', !(await g.$eval('#code-text', (e) => e.value)).includes('data:image'));
+    fs.unlinkSync(file); ok('nothing went wrong in the studio', !g.errors.length, g.errors.join());
+  },
   async zoom() {
     const g = await studio(); await g.submit('Make a page'); await g.version(1); await g.shown('Save a note'); await wait(700);
     const now = () => g.text('#zoom-now'), size = () => g.frame2().evaluate(() => [innerWidth, innerHeight]);
