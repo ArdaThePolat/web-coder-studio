@@ -34,6 +34,7 @@ function save(now, p = S.project) {
   if (now) write(); else saving.set(p.id, setTimeout(write, 400));
 }
 function openProject(p) {
+  if (code.dirty() && !working()) runCode();       // code typed in the Code tab is not lost
   editing(false); S.project = p; S.target = null; S.problems = []; S.broken = null;
   viewer.clear(); setting.set('last', p.id);
   setMode('build'); drawAll(); showPage(false);
@@ -254,6 +255,7 @@ function proceed() {
   if (ask) run(ask);
 }
 async function run({ project: p, text, mode, target, web: online }) {
+  if (p === S.project) { if (code.dirty()) runCode(); editing(false); }
   const me = { role: 'me', text, about: target?.name, mode, web: online };
   const it = { role: 'it', mode, steps: [], live: true };
   p.messages.push(me, it);

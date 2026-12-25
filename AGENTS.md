@@ -12,6 +12,7 @@ how to change it.
 | `web/js/page.js` | reads the model's HTML; compiles JSX; builds the preview, drafts and exports |
 | `web/js/prompt.js` | everything the model is told, and how a changed section goes back into the page |
 | `web/js/frame.js`, `web/js/charts.js` | run inside the generated page: the error reporter and `<DataChart>` |
+| `web/js/edit.js` | changing a page by hand: words, look and order, in its source and without the model |
 | `web/js/data.js` | CSV and JSON files: columns, types, and the findings the model writes around |
 | `web/js/web.js` | the Web switch: what to look up, Wikipedia, Commons, SearXNG, reading a link |
 | `web/js/model.js` | talks to `llama-server`: raw completions, so that an answer can be begun for the model |

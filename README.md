@@ -11,8 +11,10 @@ The model is [CCORE Web Coder 4B](https://huggingface.co/ccore/CCORE-Web-Coder-4
 [llama.cpp](https://github.com/ggml-org/llama.cpp).
 
 - **Watch it being built:** read the plan, then see each section appear as it is finished.
-- **Point and change:** click a part of the page, say what should be different, and only that part is
-  written again.
+- **Change it by hand:** double-click words to type over them; click a part to restyle, move, copy or
+  delete it. Instantly, without the model.
+- **Or say what to change:** click a part, ask, and only that part is written again. Requests queue
+  while the model is busy.
 - **Make pages from data:** drop in a CSV or JSON file; the studio does the sums and draws the charts.
 - **Look things up, if you allow it:** facts from Wikipedia, photos from Wikimedia Commons, free.
 - **Take it with you:** a single HTML file that works offline, a PDF, or a picture.
@@ -51,14 +53,28 @@ A new page is up to 20,000 tokens, so it takes **minutes, not seconds**: 5 to 12
 [the measurements](docs/benchmarks.md). You can read its plan while it thinks, and each section
 appears in the viewer as soon as it is finished. *Compact pages* in Settings asks for a smaller page.
 
-Then change it, one thing at a time:
+You need not wait for it. Type the next request and it **queues**; open or start another page and the
+first one goes on being written. Stopping, or an error, pauses the queue until you say *Go on*.
 
-- **Point** at a part of the page and say what should be different. Only that section is written
-  again: 10 to 40 seconds.
-- **Describe a change** without pointing. The studio works out which section it is about, or adds a
-  new one. Only when nothing smaller will do is the whole page written again (one to two minutes).
-- **Colours** changes the page's palette by hand, at once.
-- **Edit the code** in the Code tab, ⌘↩ to run it.
+### Changing it yourself
+
+Press **Edit** (⇧⌘P). This part does not use the model, so it is immediate:
+
+- **double-click words** and type over them, also in lists and tables;
+- **click a part** to make its text larger, smaller, bold or another colour, to fill or align it;
+- **move, copy or delete** a part or a whole section; *Wider* chooses the part around it;
+- **replace a picture** with one of your own.
+
+⌘Z undoes step by step. **Colours** changes the page's whole palette. The Code tab has the source,
+⌘↩ runs it.
+
+### Asking for changes, one at a time
+
+- **Click a part in Edit, then say what should be different.** Only that section is written again:
+  10 to 40 seconds.
+- **Describe a change** without choosing a part. The studio works out which section it is about, or
+  adds a new one, and lights up what changed. Only when nothing smaller will do is the whole page
+  written again (one to two minutes).
 - **Ask** instead of Build answers in words and leaves the page alone.
 
 It is a small model. Exact requests work well ("make the headline say …", "remove the button", "add a
@@ -81,7 +97,7 @@ wrote it, a PDF (one page per slide), a PNG of the whole page.
 
 ## Data and charts
 
-Drop a CSV or JSON file on the window. The **Data** tab shows its columns and lets you try charts on
+Drop a CSV or JSON file on the window. (Pictures work too: the next page uses them.) The **Data** tab shows its columns and lets you try charts on
 it, then puts the one you like into the page.
 
 ![The Data tab: a line chart of revenue by month, the choices that made it, and the table below](docs/data.png)

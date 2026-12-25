@@ -56,6 +56,9 @@ const parts = {
     ok('fixing it by hand brings the page back', await g.shown('A steady first quarter') && await g.text('#cover') === '');
     await g.click('[data-tab=code]'); await set('<Hero />', '<Hero />{missing.value}'); await g.click('#code-run'); await g.click('[data-tab=preview]'); await wait(1500);
     ok('an error while running is reported', /missing is not defined/.test(await g.text('#problems').catch(() => '')) && !!(await g.$('#problems button')));
+    // code typed but not run is kept when the page is left
+    await g.click('[data-tab=code]'); await set('<Hero />{missing.value}', '<Hero />'); await g.click('#new'); await wait(200); await g.click('#project'); await g.click('#projects .item button'); await wait(300);
+    ok('unsaved code is kept as a version when another page is opened', !(await g.$eval('#code-text', (e) => e.value)).includes('missing.value') && await g.text('#version') === 'Version 5 of 5', await g.text('#version'));
     ok('nothing went wrong in the studio', !g.errors.length, g.errors.join());
   },
   async data() {
