@@ -84,7 +84,8 @@ export const links = (text) => [...new Set((text.match(/https?:\/\/(?:[^\s<>"'()
 export const plan = (request, must) => ({
   system: 'You prepare web research for a page. Say what to look up before the page is written. Answer only with lines in these two forms:\nFACT: words to search an encyclopedia for, with the full name of the place, person or thing\nPHOTO: a subject to photograph, in two to four plain words, with its name if it has one\nAt most 2 FACT lines and 3 PHOTO lines.' + (must ? '' : ' If nothing is needed, answer NONE.'),
   user: request.replace(/<DataChart[\s\S]*?\/>/g, 'a chart').slice(0, 3000),
-  grammar: `root ::= ${must ? `fact fact? ${/photo|image|picture|gallery/i.test(request) ? 'photo' : 'photo?'} photo? photo?` : '"NONE" | fact? fact? photo? photo? photo?'}\nfact ::= "FACT: " [^\\n]{3,70} "\\n"\nphoto ::= "PHOTO: " [^\\n]{3,50} "\\n"`,
+  // a photo that is asked for is looked up: otherwise an address is made up
+  grammar: `root ::= ${must ? `fact fact? ${/photo|image|picture|gallery/i.test(request) ? 'photo' : 'photo?'} photo? photo?` : /photo|image|picture|gallery/i.test(request) ? 'fact? fact? photo photo? photo?' : '"NONE" | fact? fact? photo? photo? photo?'}\nfact ::= "FACT: " [^\\n]{3,70} "\\n"\nphoto ::= "PHOTO: " [^\\n]{3,50} "\\n"`,
 });
 
 /** The model's list, read forgivingly. */

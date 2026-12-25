@@ -143,9 +143,14 @@ function needs(code, { Babel, charts, data, parts, chartLib }) {
  */
 export const POLICY = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com; style-src 'unsafe-inline' https:; img-src https: data: blob:; font-src https: data:; media-src https: data: blob:; form-action 'none'; base-uri 'none'">`;
 
+/** The same for a page's plain scripts. Its line count stays: errors are told by line. */
+const guardPlain = (html, Babel) => html.replace(/(<script(?![^>]*\b(?:src|type=["']?(?:text\/babel|application\/|importmap)))[^>]*>)([\s\S]*?)(<\/script>)/gi, (all, open, code, end) => {
+  if (!/\b(?:for|while|do)\b/.test(code)) return all;
+  try { return open + inScript(Babel.transform(code, { plugins: [guard], retainLines: true, sourceType: /type=["']?module/i.test(open) ? 'module' : 'script' }).code) + end; } catch { return all; }
+});
 /** Babel plugin: a loop that runs for two seconds without a pause is ended with an error. In WebKit the page shares its thread with the studio. */
 export const guard = ({ types: t, template }) => {
-  const start = template.statement('let ID = [0, 0];'), check = template.statement("if ((++ID[0] & 1023) === 0 && Date.now() - (ID[1] = ID[1] || Date.now()) > 2000) throw new Error('A loop in this page never ends, so it was stopped.');");
+  const start = template.statement('let ID = [0, 0];'), check = template.statement("if ((++ID[0] & 1023) === 0 && Date.now() - (ID[1] = ID[1] || Date.now()) > 2000) throw new Error(globalThis.__loop = 'A loop in this page never ends, so it was stopped.');");
   return { visitor: { Loop(p) {
     let waits = false; p.traverse({ Function(f) { f.skip(); }, AwaitExpression() { waits = true; }, YieldExpression() { waits = true; } });
     if (waits || p.node.guarded) return;
@@ -164,6 +169,7 @@ export const guard = ({ types: t, template }) => {
  *   parts      { names, code }: ready components for the data, loaded when the page places one
  */
 export function build(html, { Babel, lib, charts = '', data = {}, parts = NONE, head = '', plugins = [] }) {
+  if (plugins.includes(guard)) html = guardPlain(html, Babel);
   const s = findScript(html);
   if (!s) return { html: intoHead(html, head) };
   const out = compile(s.code, Babel, plugins);

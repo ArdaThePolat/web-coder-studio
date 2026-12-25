@@ -183,6 +183,7 @@ export function facts(t) {
       if (years.length > 1) { const [a, b] = years.slice(-2).map((yr) => add(l.filter((r) => String(r[time] ?? '').startsWith(yr)), measure)); moved = `, ${change(b, a)} from ${years.at(-2)} to ${years.at(-1)}`; }
       return `${k} ${said(v)} (${all ? Math.round((v / all) * 100) : 0}% of the total${moved})`;
     }).join('; ') + '.');
+    for (const k of measures.filter((k) => k !== measure).slice(0, 2)) out.push(`${k} by ${g}: ` + [...by(rows, g)].map(([v, l]) => [v, add(l, k)]).sort((a, b) => b[1] - a[1]).map(([v, n]) => `${v} ${said(n)}`).join('; ') + '.');
   }
   return out;
 }

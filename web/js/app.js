@@ -466,6 +466,9 @@ function made(job, html, label) {
   // a slip of one character is put right here: the model would copy it
   const fixed = compile(findScript(html)?.code || '', window.Babel).error && repair(html, window.Babel);
   if (fixed) { html = fixed.html; if (fixed.clean) it.note = [it.note, 'A small slip in the code was put right.'].filter(Boolean).join(' '); }
+  const odd = P.strange(html, page(p), p.data, full(me || { text: '' }));
+  if (odd.length) it.note = [it.note, `Not in your data or its totals: ${odd.slice(0, 6).join(', ')}${odd.length > 6 ? ' and more' : ''}. Check ${odd.length > 1 ? 'them' : 'it'} before you share this.`].filter(Boolean).join(' ');
+  if (Object.keys(p.data).length && it.kind !== 'new' && /chart|graph/i.test(me?.text || '') && P.isLooks(me.text)) it.note = [it.note, 'A chart’s kind, size and colour can be set exactly by hand: press Edit and click the chart.'].filter(Boolean).join(' ');
   if (it.kind === 'new' && !it.note) it.note = Object.keys(p.data).length ? 'The charts and totals come from your data. Read the sentences around them once: the model wrote those.'
     : 'Names, addresses, prices and dates you did not give are made up. Press Edit and double-click to type in yours.' + (/<form\b/.test(html) ? ' The form on it sends nothing yet.' : '');
   addVersion(html, label, p); it.version = p.versions.at(-1).id;
@@ -531,7 +534,9 @@ async function answer(job, me) {
   const it = job.it, extra = await research(job, me);
   // whole questions with their answers: one that failed would swap who said what
   const past = job.project.messages.slice(0, -2).flatMap((m, i, all) => (m.role === 'it' && m.mode === 'ask' && m.text && !m.error ? [[all[i - 1].text, m.text]] : [])).slice(-3).flat();
-  await call(job, turn(P.askSystem(page(job.project), job.project.data), ...past, [extra.text, me.text].filter(Boolean).join('\n\n')) + P.ANSWER, { limit: 500, temperature: 0.3, on: (t) => { it.text = t.trimStart().replace(/^\p{Ll}/u, (c) => c.toUpperCase()); } });
+  const out = await call(job, turn(P.askSystem(page(job.project), job.project.data, me.text), ...past, [extra.text, me.text].filter(Boolean).join('\n\n')) + P.ANSWER, { limit: 500, temperature: 0.3, on: (t) => { it.text = t.trimStart().replace(/^\p{Ll}/u, (c) => c.toUpperCase()); } });
+  // an answer that ran on ends at its last whole sentence
+  if (out.finish === 'length') it.text = it.text.replace(/(?<=[.!?:)])[^.!?]*$/, '');
 }
 function busy(on) { drawSend(); drawVersions(); if (native) tell('busy', { on }); }
 
@@ -575,7 +580,9 @@ function again(m) {
 function prose(text) {
   const span = (t) => t.split(/(\*\*[^*]+\*\*|`[^`]+`)/).map((s) => (s.startsWith('**') ? h('strong', null, s.slice(2, -2)) : s.startsWith('`') && s.length > 1 ? h('code', null, s.slice(1, -1)) : s));
   const out = []; let list = null;
-  for (const line of text.replace(/```\w*\n?/g, '').split('\n')) {
+  // "1) this, 2) that" on one line is a list too
+  text = text.replace(/```\w*\n?/g, '').replace(/^1[).] .*\s2[).] .*$/gm, (l) => l.replace(/[,;]?\s+(?:and )?(?=[2-9][).]\s)/g, '\n'));
+  for (const line of text.split('\n')) {
     const li = /^\s*(?:[-*]|(\d+)[.)])\s+(.*)/.exec(line);
     if (li) { if (!list) out.push(list = h(li[1] ? 'ol' : 'ul')); list.append(h('li', null, span(li[2]))); continue; }
     if (!line.trim()) { list = null; continue; }

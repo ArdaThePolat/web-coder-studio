@@ -192,7 +192,20 @@ function around(html, name, code) {
   });
   return used.length ? `Already defined elsewhere in the page, in reach of this component. Use them; do not define them again:\n${used.join('\n')}` : '';
 }
-const extras = (text, data) => [/DataChart|chart|graph|plot/i.test(text) ? CHARTS : '', ...Object.values(data).filter((t) => /DataChart|chart|graph|plot|data/i.test(text) || text.includes('DATA.' + t.name)).map(tablePrompt)];
+// the figures come worked out here too: given only the rows, the model adds them up by itself, and wrong
+const extras = (text, data) => { const tables = name(Object.values(data)); return [/DataChart|chart|graph|plot/i.test(text) && (!tables.length || text.includes('<DataChart')) ? CHARTS : '', ...tables.map(given), ...tables.filter((t) => text.includes('DATA.' + t.name)).map(tablePrompt)]; };
+
+/** Figures in the page's words that are neither in the data, nor worked out from it here, nor asked for, nor there before. */
+export function strange(html, before, data, request) {
+  const tables = Object.values(data); if (!tables.length) return [];
+  const code = (h) => (findScript(h)?.code || '').replace(/\s[\w-]+=(?:"[^"]*"|'[^']*'|\{\{[^{}]*\}\}|\{[^{}]*\})/g, ' ').replace(/\/\/[^\n]*|https?:[^\s"'<]+/g, ' ');
+  const figures = (t) => [...t.matchAll(/(?<![\w#.,-]|[*/] )(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?![\w-]|[.,]\d)/g)].map((m) => m[0]), value = (s) => parseFloat(s.replace(/,/g, ''));
+  const known = new Set(figures([tables.flatMap(facts).join(' '), request].join(' ')).map(value));
+  for (const t of tables) { known.add(t.rows.length); for (const r of t.rows) for (const v of Object.values(r)) if (typeof v === 'number') known.add(v); }
+  const list = [...known], had = new Set(before ? figures(code(before)) : []);
+  // small numbers count things on the page, and years are dates
+  return [...new Set(figures(code(html)))].filter((s) => { const v = value(s), digits = (s.split('.')[1] || '').length; return s.replace(/\D/g, '').length > 2 && !(digits === 0 && v >= 1900 && v <= 2100) && !had.has(s) && !list.some((k) => Math.abs(k - v) <= 0.5 / 10 ** digits); });
+}
 
 const PART = 'You edit React pages. You get one component of a page, the CSS rules it uses, and a change to make. Return the complete new version of that component in one ```jsx block, then in one ```css block only the rules that are new or different. Keep the component\'s name, its props and everything the change does not mention.';
 /** Change one component: [system, user]. */
@@ -240,6 +253,7 @@ function withoutCopies(code, old, have) {
 }
 
 const LOOKS = /colou?r|size|big|small|large|tall|wide|narrow|thin|thick|bold|font|space|spac|padd|margin|gap|background|dark|light|bright|left|right|cent|align|layout|border|round|corner|shadow|grid|column|row|hide|position|move|style|design|look|highlight|under|over|beside|next to/i;
+export const isLooks = (t) => LOOKS.test(t);
 /** Rules for a change of words only: those for classes the page does not have yet. The rest was not asked for. */
 export function onlyNew(html, rules, change) {
   if (LOOKS.test(change)) return rules;
@@ -264,9 +278,9 @@ export function spell(html, request, before = '') {
     if (!foreign(w)) continue;
     const missing = !words(html).has(w);
     for (const x of words(html)) {
-      if (asked.has(x) || had.has(x) || x[0] !== w[0]) continue;
-      // the same letters with other marks, or a letter off when the word itself is nowhere
-      const wrong = plain(x) === plain(w) ? foreign(x) || missing : missing && near(plain(x), plain(w));
+      if (asked.has(x) || x[0] !== w[0]) continue;
+      // the same letters with other marks, or a new word a letter off when the word itself is nowhere
+      const wrong = plain(x) === plain(w) ? foreign(x) || (missing && !had.has(x)) : missing && !had.has(x) && near(plain(x), plain(w));
       if (wrong) html = html.replace(new RegExp(`(?<![\\p{L}\\p{M}])${x}(?![\\p{L}\\p{M}])`, 'gu'), w);
     }
   }
@@ -312,4 +326,6 @@ export function applyAdd(html, jsx, rules, change) {
 /** How an answer is begun: left to itself the model plans a page, in the answer. */
 export const ANSWER = '<think>\nThis is a question, not a request to build anything. I answer it directly in a few short sentences, without code.\n</think>\n\nShort answer: ';
 /** A question, answered in words. */
-export const askSystem = (html, data) => `You are a helpful assistant for planning and improving web pages, slide decks and charts. Answer in plain language, short and concrete, without code unless asked. The person made the page in an app called Web Coder Studio on their own computer. To put a page online: in the app choose Export, then Standalone page, which saves one HTML file; rename it index.html and upload it to a web host for plain files, such as Netlify Drop, Cloudflare Pages or GitHub Pages; the host gives an address to share. Forms on such a page send nothing until a form service is connected. ${html ? `The person is working on the page "${titleOf(html)}". Its sections: ${components(html).filter((n) => n !== 'App').map((n) => `${n} (${visible(component(html, n).code) || 'no text'})`).join('; ')}.` : 'There is no page yet.'}${Object.values(data).map((t) => '\n\n' + tablePrompt(t)).join('')}`;
+export const askSystem = (html, data, question = '') => `You are a helpful assistant for planning and improving web pages, slide decks and charts. Answer in plain language, short and concrete, without code unless asked. At most 100 words. ${html ? `The person is working on the page "${titleOf(html)}". Its sections: ${components(html).filter((n) => n !== 'App').map((n) => `${n} (${visible(component(html, n).code) || 'no text'})`).join('; ')}.` : 'There is no page yet.'}${Object.values(data).map((t) => '\n\n' + tablePrompt(t)).join('')}${/online|publish|shar|host|upload|deploy|export|send|domain|\bsee it\b|\blive\b/i.test(question) ? `
+
+The app, Web Coder Studio, runs on the person’s own computer. To put the page online or share it: 1. Press Export and choose Standalone page: it saves one HTML file. 2. Rename the file to index.html. 3. Drop it on a host for plain files, such as Netlify Drop, Cloudflare Pages or GitHub Pages. 4. Share the address the host gives. A form on the page sends nothing until a form service is connected.` : ''}`;

@@ -14,8 +14,11 @@ async function studio() {
   const ctx = await b.createBrowserContext(), g = await ctx.newPage(); g.errors = [];
   g.on('pageerror', (e) => { if (!/missing/.test(e.message)) g.errors.push(e.message); });      // 'missing' is a test's own
   await g.goto(`http://localhost:${port}/`); await g.waitForFunction(() => document.querySelector('#engine').hidden && window.studio);
-  g.text = (s) => g.$eval(s, (e) => e.innerText); g.frame2 = () => g.frames().find((f) => f.parentFrame());
-  g.submit = async (t) => { await g.$eval('#ask', (e) => { e.value = ''; }); await g.type('#ask', t); await g.click('#send'); };
+  g.text = (s) => g.$eval(s, (e) => e.innerText);
+  // a page is swapped after every change: what was asked of the old one is asked again
+  g.frame2 = () => { const now = () => g.frames().find((f) => f.parentFrame()), f = now(); return f && new Proxy(f, { get: (t, k) => (k === 'evaluate' ? async (...a) => { for (let i = 0; ; i++) try { return await (i ? now() : t).evaluate(...a); } catch (e) { if (i > 20 || !/context|detached|undefined \(reading 'evaluate/i.test(e.message)) throw e; await wait(150); } } : typeof t[k] === 'function' ? t[k].bind(t) : t[k]) }); };
+  g.fill = (t) => g.$eval('#ask', (e, t) => { e.focus(); e.value = t; e.dispatchEvent(new Event('input')); }, t);
+  g.submit = async (t) => { await g.fill(t); await g.click('#send'); };
   g.version = (n) => g.waitForFunction((n) => document.querySelector('#version').textContent === `Version ${n} of ${n}` && !document.querySelector('#send').classList.contains('stop'), { timeout: 15000 }, n);
   g.shown = async (t) => { for (let i = 0; i < 60; i++) { const s = await g.frame2()?.evaluate(() => document.body.innerText).catch(() => ''); if (s?.includes(t)) return true; await wait(100); } return false; };
   g.shot = (n) => shots && g.screenshot({ path: path.join(shots, n + '.png') });
@@ -177,7 +180,7 @@ const parts = {
   },
   async queue() {
     const g = await studio(); await g.submit('Make a page slowly'); await wait(300);
-    ok('the button says Stop while it writes', await g.text('#send') === 'Stop'); await g.type('#ask', 'Say it slowly another way'); ok('and Queue once something is typed', await g.text('#send') === 'Queue');
+    ok('the button says Stop while it writes', await g.text('#send') === 'Stop'); await g.fill('Say it slowly another way'); ok('and Queue once something is typed', await g.text('#send') === 'Queue');
     await g.keyboard.press('Enter'); await g.submit('What would help?'); await wait(100); ok('requests wait in line', (await g.$$('#queue .wait')).length === 2); await g.shot('queue');
     // another page meanwhile
     await g.click('#new'); await wait(150); ok('another page can be opened while one is written', await g.text('#project-name') === 'New page' && /Writing “Make a page slowly”/.test(await g.text('#queue')), await g.text('#queue')); await g.shot('elsewhere');

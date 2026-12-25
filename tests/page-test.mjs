@@ -148,16 +148,31 @@ test('a loop without an end is stopped', () => {
   assert.equal(run('var out = 0; a: for (let i = 0; i < 5; i++) for (const x of [1, 2, 3]) { if (x === 2) continue a; out += x; }'), 5);
   assert.deepEqual(run('var f = []; for (let i = 0; i < 3; i++) f.push(() => i); var out = f.map((g) => g());'), [0, 1, 2]);
 });
+test('and in a plain script too', () => {
+  const loop = html.replace('</body>', '<script>setTimeout(() => { for (;;) { } }, 9);</script></body>'), shown = page.build(loop, { Babel, lib, plugins: [page.guard] }).html;
+  assert.ok(/setTimeout[\s\S]*never ends/.test(shown) && !page.build(loop, { Babel, lib }).html.includes('never ends'), 'the viewer guards it, an export stays as written');
+});
 test('spreadsheets as people export them', () => {
   const t = parseTable('\uFEFFTarih;Şube;Adet;Tutar (TL);;\n01.01.2026;Kadıköy;12;1.250,50;;\n21.03.2026;Üsküdar;9;945,25;;\n;;;;;\nToplam;;21;2.195,75;;', 'satis.csv');
   assert.deepEqual(t.columns.map((c) => c.key), ['Tarih', 'Şube', 'Adet', 'Tutar (TL)']); assert.deepEqual(t.rows.map((r) => r.Tarih), ['2026-01-01', '2026-03-21']); assert.ok(/Toplam/.test(t.left));
   const titled = parseTable('Spring term report,,,\n,,,\nClass,Teacher,Attendance %,Fee\nMaths,Ms A,92%,"$1,200"\nArt,Ms B,N/A,$900', 'r.csv'); assert.deepEqual(Object.keys(titled.rows[0]), ['Class', 'Teacher', 'Attendance %', 'Fee']); assert.equal(titled.rows[0].Fee, 1200);
   assert.equal(parseTable('team,n\nTotally Fit,3\nOthers,4\nTotally Fit,5', 'x.csv').rows.length, 3); assert.throws(() => parseTable('PK\x03\x04...', 'x.xlsx'), /export it as CSV/);
 });
+test('figures that are not in the data are named', () => {
+  const t = parseTable('month,class,students,revenue\n2026-01,Vinyasa,142,630\n2026-01,Yin,130,450\n2026-02,Vinyasa,148,720\n2026-02,Yin,128,420', 'c.csv'), data = { c: t };
+  assert.ok(facts(t).some((f) => f === 'students by class: Vinyasa 290; Yin 258.'));
+  const add = (text) => html.replace('<p>Coffee rose', `<p className="w-900" style={{ width: 777 }}>${text}</p><p>Coffee rose`), odd = (text, ask = '') => prompt.strange(add(text), html, data, ask);
+  assert.deepEqual(odd('Vinyasa had 290 students and £1,350 in 2026, 142 in January'), []); assert.deepEqual(odd('Vinyasa had 216 students, £712.50 a month'), ['216', '712.50']);
+  assert.deepEqual(prompt.strange(html.replace('function Hero() {', 'const list = [{ revenue: 5220, share: 47 }, { revenue: 1350 }]; const part = (n) => n / 9 * 100;\n    function Hero() {'), html, data, ''), ['5220']);
+  assert.deepEqual(odd('Call 555 to book', 'say call 555'), []); assert.deepEqual(prompt.strange(add('216'), html, {}, ''), []);
+  const [, user] = prompt.add({ html, change: 'Add a class comparison', data }); assert.ok(user.includes('Vinyasa 290') && !user.includes('[{'), 'a new section gets the totals, not the rows');
+});
 test('what a change did is told truly', () => {
   assert.equal(prompt.seen('<button aria-label="Close it" onClick={a}>x</button>'), prompt.seen('<button  onClick={a}>x</button>')); assert.notEqual(prompt.seen('<p className="a">x</p>'), prompt.seen('<p className="b">x</p>'));
   assert.equal(prompt.spell('<h2>Find us in Kadıkōy</h2>', 'Find us in Kadıköy'), '<h2>Find us in Kadıköy</h2>'); assert.equal(prompt.spell('<b>Ders Ayert</b>', "yazısı 'Ders Ayırt' olsun"), '<b>Ders Ayırt</b>');
   assert.equal(prompt.spell('<a href="https://kadikoy.example/">Kadıköy</a>', 'Kadıköy'), '<a href="https://kadikoy.example/">Kadıköy</a>', 'an address keeps its plain letters'); assert.equal(prompt.spell('<p>Ayert</p>', 'Ayırt', '<p>Ayert</p>'), '<p>Ayert</p>', 'what the page had stays');
+  assert.equal(prompt.spell('<h2>in Kadıkōy</h2><h3>Kadıkōy</h3>', 'Kadıköy', '<h3>Kadıkōy</h3>'), '<h2>in Kadıköy</h2><h3>Kadıköy</h3>', 'a mark that was wrong before is put right too');
+  assert.ok(prompt.askSystem(html, {}, 'how do I put this online?').includes('Standalone page') && !prompt.askSystem(html, {}, 'is anything missing?').includes('Standalone page'));
   assert.equal(web.subject('Make a one-page report on classes.csv. Include this chart: <DataChart type="line" data={DATA.classes} x="month" />'), '');
   const icon = '<style>\n    .a { color: red; }\n  </style><button><svg viewBox="0 0 9 9"></svg></button>', sized = page.sizeIcons(icon); assert.ok(sized.includes(':where(svg') && page.sizeIcons(sized) === sized); assert.equal(page.sizeIcons('<style></style><svg width="9"></svg>'), '<style></style><svg width="9"></svg>');
 });
