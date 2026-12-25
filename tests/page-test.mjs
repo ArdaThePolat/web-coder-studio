@@ -181,6 +181,22 @@ test('words given exactly are put in without the model', () => {
   assert.equal(hand.setWords(code, Babel, wish).code, 'function A() { return <h1 className="x">Clay &amp; more</h1>; }'); assert.equal(hand.setWords(code.replace('<em>', '<em>{name}'), Babel, wish), null); assert.equal(hand.setWords(code + code.replace('A()', 'B()'), Babel, wish), null);
   assert.deepEqual(prompt.lost('<h1>Kadık Demir</h1>', 'A studio in Kadıköy by Ayşe, Istanbul'), ['Kadıköy', 'Ayşe']); assert.deepEqual(prompt.lost('<h1>KADIKÖY</h1> Kadıköy', 'in Kadıköy'), []);
 });
+test('a part is put beside another', () => {
+  const code = 'const list = [{ a: 1 }, { a: 2 }, { a: 3 }];\nfunction Row({ x }) {\n  return (\n    <div>\n      <h2>{x}</h2>\n      <p>one</p>\n    </div>\n  );\n}\nfunction Box() {\n  return (\n    <section>\n      <b>two</b>\n      <ul>{list.map((i) => <li>{i.a}</li>)}</ul>\n    </section>\n  );\n}\nfunction App() { return <main><Row x="1" /><Box /></main>; }', at = (t) => code.indexOf(t), go = (from, to, side, more = {}) => hand.moveTo(code, Babel, { start: at(from[0]), section: from[1], to: { start: at(to[0]), section: to[1], ...to[2] }, side, ...more });
+  const r = go(['<p>', 'Row'], ['<b>', 'Box'], 'after'); assert.ok(/<b>two<\/b>\n      <p>one<\/p>\n/.test(r.code) && r.code.slice(r.start).startsWith('<p>one') && !page.compile(r.code, Babel).error); assert.equal(r.code.split('<p>').length, 2);
+  assert.ok(/only exists where it is now/.test(go(['<h2>', 'Row'], ['<b>', 'Box'], 'after').error)); assert.ok(go(['<section>', 'Box'], ['<b>', 'Box'], 'after').error, 'not into itself'); assert.ok(/not leave them/.test(go(['<li>', 'Box'], ['<b>', 'Box'], 'after', { of: 3 }).error));
+  assert.ok(go(['<section>', 'Box'], ['<div>', 'Row'], 'before').code.includes('<main><Box />'), 'a section goes beside a section');
+  assert.ok(go(['<li>', 'Box'], ['<li>', 'Box', { nth: 0 }], 'before', { nth: 2, of: 3 }).code.startsWith('const list = [{ a: 3 }, { a: 1 }, { a: 2 }];')); assert.ok(go(['<li>', 'Box'], ['<li>', 'Box', { nth: 0 }], 'before', { nth: 1, of: 2 }).error, 'a filtered list');
+  assert.ok(hand.remove(code, Babel, { start: at('<li>'), section: 'Box', nth: 2, of: 3 }).code.startsWith('const list = [{ a: 1 }, { a: 2 }];')); assert.ok(hand.duplicate(code, Babel, { start: at('<li>'), section: 'Box', nth: 0, of: 3 }).code.startsWith('const list = [{ a: 1 }, { a: 1 }, { a: 2 }'));
+});
+test('one part is replaced, and its rules hold for it alone', () => {
+  const code = 'function A() { const [n, set] = React.useState(0); return <div className="a"><button className={n ? "x" : "y"} onClick={() => set(1)}>Go</button><i>no</i></div>; }', start = code.indexOf('<button'), put = (jsx) => hand.setItem(code, Babel, { start, jsx });
+  assert.equal(put('<button className="z" onClick={() => set(1)}>Come</button>').code, code.replace(/<button.*<\/button>/, '<button className="z" onClick={() => set(1)}>Come</button>'));
+  assert.match(put('<button>Come</button>').error, /on a click/); assert.match(put('<button onClick={() => set(1)}><Rocket /></button>').error, /Rocket/); assert.match(put('<button onClick={() => set(1)}>').error, /not whole/); assert.match(put('<button onClick={() => set(1)} /><b />').error, /not (?:whole|one)/);
+  assert.ok(hand.addClass(code, Babel, { start, name: 'edit-1' }).code.includes('className={"edit-1 " + (n ? "x" : "y")}')); assert.ok(hand.addClass(code, Babel, { start: code.indexOf('<i>'), name: 'e' }).code.includes('<i className="e">')); assert.equal(hand.find('  ' + code, Babel, { start, jsx: '<i>no</i>' }), code.indexOf('<i>') + 2);
+  const css = prompt.onlyFor('.e', '.hero .btn:hover, h1 { color: red }\n:root { --a: 1px }\n@media (max-width: 9px) { .btn > svg { width: 1px } }');
+  for (const sel of ['.hero .btn.e:hover', '.e .hero .btn:hover', 'h1.e', '.e h1', '.btn.e > svg', '.e {']) assert.ok(css.includes(sel), sel + '\n' + css); assert.ok(!/(?:^|,\s*|\n\s*)(?:h1|:root|\.hero \.btn:hover)\s*[,{]/.test(css), css); assert.ok(css.includes('@media'));
+});
 test('one picture of a list is replaced, not all', () => {
   const code = 'const who = [{ p: "a.jpg" }, { p: "b.jpg" }];\nfunction A() { return <div>{who.map((x) => <img src={x.p} />)}</div>; }', start = code.indexOf('<img');
   assert.equal(hand.setPicture(code, Babel, { start, was: 'b.jpg', now: 'me.png', nth: 1, of: 2 }).code, code.replace('b.jpg', 'me.png')); assert.ok(hand.setPicture(code, Babel, { start, was: 'c.jpg', now: 'me.png', nth: 1, of: 2 }).error);

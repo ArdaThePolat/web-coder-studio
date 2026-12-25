@@ -80,7 +80,8 @@ function showPage(keep = true) {
   drawProblems(); drawVersions();
   code.set(html);
   $('export').disabled = !html;
-  S.chosen = null; drawHand();
+  if ($('note-text').value.trim() && !$('note').hidden) noteDraft = { for: $('note').dataset.for, text: $('note-text').value, focus: document.activeElement === $('note-text') };
+  S.chosen = null; S.spot = null; drawHand(); drawNote();
   if (!html) { viewer.clear(); if (!working()) cover('empty'); return; }
   if (S.held === S.project.id) { viewer.clear(); return cover('held'); }
   // a page can keep the whole window from answering. One that did is not opened by itself the next time
@@ -146,13 +147,21 @@ viewer.listen((m) => {
   else if (m.studio === 'print') doExport('pdf');
   else if (m.studio === 'unpick') editing(false);
   else if (m.studio === 'typed' && !S.editing && !working() && performance.now() - left < 1000 && m.id !== kept) { typed = m; commitTyped(true); }       // the last letters, on their way while Done was pressed
-  else if (!S.editing || working()) { /* the rest only counts while the page is being changed by hand */ }
+  else if (!S.editing) { /* the rest only counts while the page is being changed by hand */ }
+  else if (m.studio === 'spot') { S.spot = m.none ? null : m; placeNote(); }
+  else if (m.studio === 'key' && m.key === 'write') { const t = $('note-text'); if (!$('note').hidden) { t.focus(); t.value = (t.value + String(m.letter).slice(0, 2)).trimStart(); growNote(); } }
+  else if (working() && m.studio !== 'picked') toast('The model is changing this page. You can already say what comes next.');
   else if (m.studio === 'picked') {
     S.chosen = m.none ? null : m;
-    S.target = m.component && component(page(), m.component) ? { name: m.component, s: m.s, chart: m.chart, tag: m.tag, classes: m.classes || [], text: m.text } : null;
-    viewer.chosen(S.chosen); setMode('build'); drawChips(); drawHand();
+    S.target = m.component && component(page(), m.component) ? aimAt(m) : null;
+    viewer.chosen(S.chosen); setMode('build'); drawChips(); drawHand(); drawNote();
   } else if (m.studio === 'typing') typed = m.none ? null : m;
   else if (m.studio === 'typed') { if (m.id !== kept) { typed = m; commitTyped(); } }
+  else if (m.studio === 'sized') look(m);
+  else if (m.studio === 'again') redraw();
+  else if (m.studio === 'over') { const r = tryMove(m); viewer.can({ id: m.id, ok: !r.error, why: r.error }); }
+  else if (m.studio === 'dropped') { S.chosen = S.chosen && { ...S.chosen, s: m.s }; applyEdit(() => tryMove(m)); }
+  else if (m.studio === 'nowhere') toast(String(m.why || 'Drop it beside another part: a line shows where it goes. With ⌥ held it moves freely.').slice(0, 200));
   else if (m.studio === 'notext') toast('There is no text of its own here. Double-click the words themselves.');
   else if (m.studio === 'empty') toast('To take it away, choose it and press Delete.');
   else if (m.studio === 'key') ({ delete: () => act('remove'), duplicate: () => act('duplicate'), up: () => act('move', { by: -1 }), down: () => act('move', { by: 1 }), undo, redo })[m.key]?.();
@@ -173,19 +182,67 @@ function commitTyped(late) {
     return out;
   });
 }
+/** What a request about the chosen part goes with: enough to find the part again after other changes. */
+function aimAt(m) {
+  const s = findScript(page()), own = s && hand.snippet(s.code, window.Babel, m.s), one = m.entry && s && hand.snippet(s.code, window.Babel, m.entry.s);
+  return { name: m.component, s: m.s, jsx: own?.jsx, chart: m.chart, tag: m.tag, classes: m.classes || [], text: m.text, entry: one ? { ...m.entry, jsx: one.jsx } : null };
+}
+const nameOf = (t) => say(t.name) + (t.tag ? (t.chart ? ' chart' : NAMES[t.tag] ? ' ' + NAMES[t.tag] : '') : '');
+const tryMove = (m) => { const s = findScript(page()); try { return hand.moveTo(s.code, window.Babel, { start: +m.s, section: String(m.section), nth: +m.nth, of: +m.of, to: { start: +m.to.s, section: String(m.to.section), nth: +m.to.nth }, side: m.side === 'after' ? 'after' : 'before' }); } catch (e) { return { error: 'It cannot go there.' }; } };
+/** Sizes and places the mouse tried out. The page says them, so only plain values count. */
+const LOOKS = { width: /^\d{1,4}px$/, maxWidth: /^100%$/, height: /^(?:\d{1,4}px|auto)$/, minHeight: /^\d{1,4}px$/, fontSize: /^\d{1,3}(?:\.\d)?px$/, aspectRatio: /^\d{1,4} \/ \d{1,4}$/, flex: /^0 0 auto$/, translate: /^-?\d{1,4}px -?\d{1,4}px$/ };
+function look({ s, style = {}, height }) {
+  const plain = Object.fromEntries(Object.entries(style).filter(([k, v]) => LOOKS[k]?.test(v)));
+  if (/^\d{2,3}$/.test(height || '')) { if (S.chosen?.chart) S.chosen.chart = S.chosen.chart.split(' ')[0] + ' ' + height; applyEdit((c) => hand.setAttribute(c, window.Babel, { start: s, name: 'height', value: height })); }
+  else if (Object.keys(plain).length) { if (plain.translate === '0px 0px') plain.translate = null; if (S.chosen && plain.fontSize) S.chosen.style.fontSize = parseFloat(plain.fontSize); applyEdit((c) => hand.setStyle(c, window.Babel, { start: s, style: plain })); }
+}
+// ---- the panel beside the chosen part
+let noteFocus = false, noteDraft = null;      // words not sent yet, while the page is drawn anew under them
+const growNote = () => { const t = $('note-text'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 110) + 'px'; placeNote(); };
+function drawNote() {
+  const t = S.editing && S.tab === 'preview' && S.chosen && S.target, box = $('note'), was = box.dataset.for, now = t ? `${t.name} ${t.s}` : '';
+  box.dataset.for = now;
+  if (was !== now) {
+    const kept = noteDraft?.for === now && noteDraft; if (now) noteDraft = null;
+    $('note-text').value = kept ? kept.text : ''; $('note-one').firstElementChild.checked = true; noteFocus = !!kept?.focus;
+  }
+  box.hidden = !t; if (!t) return;
+  $('note-what').textContent = nameOf(t) + (t.text && !t.chart ? `: ${t.text.slice(0, 60)}` : '');
+  $('note-text').placeholder = /^(?:h\d|p|span|a|button|li|strong|em|small)$/.test(t.tag) ? 'Change the colour of this to green' : 'What should be different here?';
+  $('note-one').hidden = !t.entry; if (t.entry) $('note-one').lastElementChild.textContent = `Only this one of ${t.entry.n} alike`;
+  growNote();
+}
+/** Below the part, or above it, or over its lower edge when it fills the view; always inside the viewer. */
+function placeNote() {
+  const box = $('note'), p = S.spot && viewer.spot(S.spot); if (box.hidden) return;
+  if (!p) { box.style.visibility = 'hidden'; return; }
+  const w = box.offsetWidth, h = box.offsetHeight, below = p.y + p.h + 14, above = p.y - h - 30;
+  const y = below + h < p.H - 8 ? below : above > 8 ? above : Math.min(p.H - h - 12, Math.max(8, p.y + p.h - h - 14));
+  Object.assign(box.style, { visibility: p.y + p.h < -20 || p.y > p.H + 20 ? 'hidden' : 'visible', left: Math.max(8, Math.min(p.x, p.W - w - 8)) + 'px', top: Math.max(8, y) + 'px' });
+  if (noteFocus && box.style.visibility === 'visible') { noteFocus = false; $('note-text').focus(); }
+}
+$('note').addEventListener('submit', (e) => {
+  e.preventDefault(); const text = $('note-text').value.trim(), t = S.target; if (!text || !t) return;
+  if (!ready()) return;
+  $('note-text').value = ''; growNote();
+  submit(text, { mode: 'build', target: { ...t, one: !!t.entry && $('note-one').firstElementChild.checked }, plot: null, stay: true });
+});
+$('note-text').addEventListener('input', growNote);
+$('note-text').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('note').requestSubmit(); } else if (e.key === 'Escape') { e.stopPropagation(); viewer.say('focus'); } });
+
 function editing(on) {
   if (!on) { commitTyped(); if (S.editing) left = performance.now(); }
-  if (on && (!page() || S.broken || working())) return toast(working() ? 'Wait until the model has finished with this page.' : 'There is no finished page to change yet.');
+  if (on && (!page() || S.broken || (working() && S.job.it.kind === 'new'))) return toast('There is no finished page to change yet.');
   if (on) settle();
   S.editing = on; S.chosen = null; if (!on) S.target = null;
-  $('pick').setAttribute('aria-pressed', on); viewer.edit(on); drawHand(); drawChips();
+  $('pick').setAttribute('aria-pressed', on); viewer.edit(on, working()); drawHand(); drawChips(); drawNote();
   if (on) setTab('preview');
 }
 /** Hand edits of one sitting are one version, with an undo of their own. */
 const sitting = { id: '', past: [], next: [] };
 function keep(html, label = 'Edited by hand') {
   const p = S.project, v = p.versions[p.current];
-  if (html === v.html) return false;
+  if (html === v.html || working()) return false;
   if (v.id === sitting.id && p.current === p.versions.length - 1) { sitting.past.push(v.html); v.html = html; v.at = Date.now(); } else { const was = v.html; addVersion(html, label); Object.assign(sitting, { id: p.versions[p.current].id, past: [was] }); }
   sitting.next = []; save(); drawVersions(); drawMessages(false);
   return true;
@@ -205,9 +262,9 @@ function redo() {
   sitting.past.push(v.html); v.html = sitting.next.pop(); save(); redraw();
 }
 /** Draw the page again from its source, with the same part still chosen. */
-function redraw(start) {
+function redraw(start, nth) {
   const was = S.chosen; showPage();
-  if (was && S.editing) { S.chosen = { ...was, s: start ?? was.s }; viewer.chosen(S.chosen); drawHand(); }
+  if (was && S.editing) { S.chosen = { ...was, s: start ?? was.s, nth: nth ?? was.nth }; viewer.chosen(S.chosen); drawHand(); }
 }
 /** Apply one of edit.js's changes to the page's code. */
 function applyEdit(f) {
@@ -216,9 +273,9 @@ function applyEdit(f) {
   const next = !out.error && html.slice(0, s.from) + out.code + html.slice(s.to);
   if (!out.error && compile(findScript(next).code, window.Babel).error) out = { error: 'That would break the page, so nothing was changed.' };
   if (out.error) { toast(out.error, true); return redraw(); }
-  if (keep(next)) redraw(out.start);
+  if (keep(next)) redraw(out.start, out.nth);
 }
-const act = (what, more = {}) => { commitTyped(); const c = S.chosen; if (!c) return; if (what === 'remove') S.chosen = null; applyEdit((code) => hand[what](code, window.Babel, { start: c.s, section: c.component, ...more })); if (what === 'remove') toast('Removed. ⌘Z brings it back'); };
+const act = (what, more = {}) => { commitTyped(); const c = S.chosen; if (!c) return; if (what === 'remove') S.chosen = null; applyEdit((code) => hand[what](code, window.Babel, { start: c.s, section: c.component, nth: c.nth, of: c.of, ...more })); if (what === 'remove') toast('Removed. ⌘Z brings it back'); };
 const restyle = (style) => { commitTyped(); if (S.chosen) { Object.assign(S.chosen.style, style.fontSize ? { fontSize: parseFloat(style.fontSize) } : {}); applyEdit((code) => hand.setStyle(code, window.Babel, { start: S.chosen.s, style })); } };
 const hexOf = (css) => { const m = /rgba?\((\d+)[, ]+(\d+)[, ]+(\d+)(?:[,/ ]+([\d.]+))?/.exec(css || ''); return m && m[4] !== '0' ? '#' + [m[1], m[2], m[3]].map((n) => (+n).toString(16).padStart(2, '0')).join('') : '#ffffff'; };
 const NAMES = { h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading', p: 'text', span: 'text', small: 'text', strong: 'text', em: 'text', a: 'link', button: 'button', img: 'picture', li: 'item', ul: 'list', ol: 'list', table: 'table', td: 'cell', th: 'cell', svg: 'drawing', input: 'field', label: 'label' };
@@ -228,8 +285,8 @@ function lines(to) { const s = document.createElementNS('http://www.w3.org/2000/
 function drawHand() {
   const box = $('hand'), c = S.chosen; box.hidden = !S.editing || S.tab !== 'preview';
   if (box.hidden) return;
-  if (!c) return void fill(box, h('span', { class: 'soft' }, 'Click a part to change it. Double-click words to type over them.'), h('button', { onclick: undo, title: 'Undo (⌘Z)' }, 'Undo'), h('button', { class: 'go', onclick: () => editing(false) }, 'Done'));
-  const s = findScript(page()), can = s ? hand.about(s.code, window.Babel, c.s, c.component) : {}, st = c.style || {}, size = st.fontSize || 16;
+  if (!c) return void fill(box, h('span', { class: 'soft' }, 'Click a part to change it or to say what should be different. Drag it to another place, pull its corner for its size, double-click words to type.'), h('button', { onclick: undo, title: 'Undo (⌘Z)' }, 'Undo'), h('button', { class: 'go', onclick: () => editing(false) }, 'Done'));
+  const s = findScript(page()), can = s ? hand.about(s.code, window.Babel, c.s, c.component, c.nth, c.of) : {}, st = c.style || {}, size = st.fontSize || 16;
   const b = (text, title, onclick, more = {}) => h('button', { title, 'aria-label': title, onclick, ...more }, text);
   const tint = (label, key, now) => h('label', { class: 'tint', title: label }, label, h('input', { type: 'color', 'aria-label': label, value: hexOf(now), onchange: (e) => restyle({ [key]: e.target.value }) }));
   const next = { left: 'center', center: 'right', right: 'left', start: 'center', justify: 'left' }[st.textAlign] || 'center';
@@ -246,7 +303,7 @@ function drawHand() {
     !c.chart && c.tag !== 'img' && tint('Text', 'color', st.color), !c.chart && c.tag !== 'img' && tint('Fill', 'backgroundColor', st.background),
     h('i'), b('↑', 'Move up (⌥↑)', () => act('move', { by: -1 }), { disabled: !can.up }), b('↓', 'Move down (⌥↓)', () => act('move', { by: 1 }), { disabled: !can.down }),
     b('Copy', 'Put a copy after it (⌘D)', () => act('duplicate'), { disabled: !can.move }), b('Delete', can.why || 'Take it away (⌫)', () => act('remove'), { disabled: !can.remove }),
-    h('i'), c.up && b('Wider', 'Choose the part around it', () => viewer.say('wider')), b('Ask', 'Say in words what should change here', () => $('ask').focus()), b('Undo', 'Undo (⌘Z)', undo), h('button', { class: 'go', onclick: () => editing(false) }, 'Done'));
+    h('i'), c.up && b('Wider', 'Choose the part around it', () => viewer.say('wider')), b('Ask', 'Say in words what should change here', () => $('note-text').focus()), b('Undo', 'Undo (⌘Z)', undo), h('button', { class: 'go', onclick: () => editing(false) }, 'Done'));
 }
 
 /** Ask for a repair, of one section when the error says which one. */
@@ -287,13 +344,14 @@ function keepColours(set) {
 const say = (n = '') => { const t = n.replace(/([a-z\d])([A-Z])/g, '$1 $2').toLowerCase(); return t.charAt(0).toUpperCase() + t.slice(1); };
 const ready = () => engine.phase === 'ready' || void toast(engine.phase === 'starting' ? 'The model is still loading.' : 'The model is not running yet.');
 /** Ask for something: now, or after what the model is doing. */
-function submit(text, { project = S.project, mode = S.mode, target = S.target, fresh = false, plot = S.plot } = {}) {
+function submit(text, { project = S.project, mode = S.mode, target = S.target, fresh = false, plot = S.plot, stay = false } = {}) {
   text = text.trim();
   if (!text || !ready()) return;
   if (project === S.project) settle();
   const ask = { id: uid(), project, text, mode, target, fresh, plot, web: setting.get('web', false) };
   if (!ask.web && web.links(text).length) toast('Turn on Web to let it read that link.');
-  if (project === S.project) { editing(false); S.target = S.plot = null; if ($('ask').value.trim() === text) $('ask').value = ''; grow(); drawChips(); }
+  if (stay) settle();
+  else if (project === S.project) { editing(false); S.target = S.plot = null; if ($('ask').value.trim() === text) $('ask').value = ''; grow(); drawChips(); }
   // after a stop the others go on waiting: what is asked now comes first
   if (S.job) { S.queue.push(ask); save(false, project); return drawQueue(); }
   run(ask);
@@ -305,16 +363,16 @@ function proceed() {
   if (ask) run(ask);
 }
 async function run({ project: p, text, mode, target, fresh, plot, web: online }) {
-  if (p === S.project) { settle(); editing(false); }
+  if (p === S.project) { settle(); if (!page(p) || fresh || mode === 'ask') editing(false); }
   if (p === S.project && S.tab === 'data' && mode === 'build') setTab('preview');
-  const me = { role: 'me', text, about: target?.name, mode, web: online, ...(plot ? { plot } : {}) };
+  const me = { role: 'me', text, about: target ? nameOf(target) : undefined, target, mode, web: online, ...(plot ? { plot } : {}) };
   const it = { role: 'it', mode, steps: [], live: true };
   p.messages.push(me, it);
   if (!p.named && !page(p)) p.title = text.slice(0, 60);
   const job = S.job = { project: p, stop: new AbortController(), it, drafts: 0, shownAt: 0 };
   // a section that is gone by now is looked for again
   if (target && !component(page(p), target.name)) target = null;
-  if (working()) drawAll();
+  if (working()) { drawAll(); if (S.editing) viewer.edit(true, true); }
   save(true, p); busy(true);
   try {
     if (mode === 'ask') await answer(job, me);
@@ -322,10 +380,11 @@ async function run({ project: p, text, mode, target, fresh, plot, web: online })
     else await change(job, me, target);
   } catch (e) { if (e instanceof Stopped) it.note = mode === 'ask' ? 'Stopped.' : 'Stopped. The page is as it was.'; else { it.error = e.message; console.error(e); } }
   const stopped = job.stop.signal.aborted;
+  const next = p === S.project && S.editing && S.chosen && S.target?.jsx ? { ...S.target, nth: S.chosen.nth } : null;       // chosen meanwhile
   it.live = false; it.looking = ''; S.job = null; delete p.unfinished; S.held = '';
-  save(true, p);
+  save(true, p); if (p === S.project) viewer.asking(false);
   const here = p === S.project;
-  if (here) { $('said').textContent = it.error || (mode === 'ask' ? 'Answered' : `Version ${p.current + 1} is ready`); drawAll(); if (mode === 'build') { showPage(it.kind !== 'new'); if (it.version && ['part', 'add'].includes(it.kind)) viewer.flash(it.steps[0]); } } else toast(`${p.title || 'The page'} is ${it.error ? 'not finished: ' + it.error : 'ready'}`, !!it.error);
+  if (here) { $('said').textContent = it.error || (mode === 'ask' ? 'Answered' : `Version ${p.current + 1} is ready`); drawAll(); if (mode === 'build') { showPage(it.kind !== 'new'); if (it.version && ['part', 'add'].includes(it.kind)) viewer.flash(it.steps[0]); if (S.editing) chooseAgain(next, job); } } else toast(`${p.title || 'The page'} is ${it.error ? 'not finished: ' + it.error : 'ready'}`, !!it.error);
   // after a stop or a failure the person decides whether the rest still makes sense
   if (stopped || it.error) S.paused = S.queue.length > 0; else if (S.queue.length && !S.paused) return proceed();
   busy(false); drawQueue();
@@ -481,10 +540,10 @@ function finish(job, text, label, how) {
   } else if (how === 'stopped') it.note = it.error ? '' : 'Stopped.';
   else it.error = html ? 'The page ended before any section was finished. Try again, or ask for a smaller page.' : 'The model answered without a page. Try again, or say what kind of page it should be.';
 }
-function made(job, html, label) {
+function made(job, html, label, exact) {
   const { it, project: p } = job, me = p.messages[p.messages.indexOf(it) - 1];
   html = web.placePhotos(dropOwnParts(html, [...P.partsOf(p.data).names, ...(p.photos?.length ? ['Photo'] : [])], page(p)), p.photos);
-  html = sizeIcons(P.spell(html, full(me || { text: '' }), page(p)));
+  if (!exact) html = sizeIcons(P.spell(html, full(me || { text: '' }), page(p)));
   // a slip of one character is put right here: the model would copy it
   const fixed = compile(findScript(html)?.code || '', window.Babel).error && repair(html, window.Babel);
   if (fixed) { html = fixed.html; if (fixed.clean) it.note = [it.note, 'A small slip in the code was put right.'].filter(Boolean).join(' '); }
@@ -498,6 +557,43 @@ function made(job, html, label) {
   addVersion(html, label, p); it.version = p.versions.at(-1).id;
 }
 
+/** After a change: the part that was chosen meanwhile stays chosen, with what is being written about it; otherwise the changed one. */
+function chooseAgain(next, job) {
+  const s = next && findScript(page()), at = s ? hand.find(s.code, window.Babel, { start: next.s, jsx: next.jsx }) : -1;
+  if (at >= 0 && noteDraft) noteDraft.for = `${next.name} ${at}`;
+  viewer.chosen(at >= 0 ? { s: at, nth: next.nth } : job.spot || null); viewer.edit(true, false);
+}
+/**
+ * A request about one chosen part. The model gets that part and gives back that part; only its code is
+ * replaced, and its rules hold for it alone. So the rest of the page cannot change, whatever comes.
+ */
+async function changeItem(job, me, target) {
+  const { it, project: p } = job, html = page(p), Babel = window.Babel, s = findScript(html), start = hand.find(s.code, Babel, { start: target.s, jsx: target.jsx });
+  if (start < 0) { it.note = 'This part has changed since, so the request went to its section.'; return false; }
+  it.kind = 'item'; it.steps = [target.name]; live();
+  const one = target.one && target.entry && target.entry.n > 1 ? target.entry : null, root = one ? hand.find(s.code, Babel, { start: one.s, jsx: one.jsx }) : start;
+  if (one && root < 0) return false;
+  const back = (code) => html.slice(0, s.from) + code + html.slice(s.to), cls = P.freshClass(html), own = one ? `.${cls}:nth-child(${one.k})` : `.${cls}`;
+  const jsx = target.jsx, line = jsx.split('\n')[0], first = jsx.includes('\n') ? line + '\n' : /^<[\w.]+/.exec(jsx)[0], request = { html, name: target.name, change: full(me), jsx, text: target.text, data: p.data };
+  const same = (t) => P.seen(t) === P.seen(jsx) && !/\balt\b|aria|label|title|accessib|screen reader/i.test(me.text);
+  for (const temperature of [0.2, 0.7]) {
+    const got = one ? await steps(job, P.item({ ...request, looks: true }), 'Which properties of this element change, and what are their new values? ', [{ open: '```css\n', limit: 700 }], temperature)
+      : await steps(job, P.item(request), 'Only this element changes, and only what the request says: ', [{ open: '```jsx\n', first, limit: Math.max(500, Math.round(jsx.length / 1.5)) },
+        ([t]) => ({ open: `\n\`\`\`\n\n${same(t) ? 'The JSX stays the same. The change is made by these CSS rules, with their new values' : 'CSS rules that are new or have new values'} (rules that stay the same are left out):\n\`\`\`css\n`, limit: 700 })], temperature);
+    if (!got) continue;
+    const [mark, rules] = one ? [jsx, got[0]] : [got[0], got[1]], fresh = P.newRules(html, rules);
+    let code = s.code, put = { code };
+    if (!one && !same(mark)) { put = hand.setItem(code, Babel, { start, jsx: mark }); if (put.error) { console.info('Not used:', put.error, mark); continue; } code = put.code; }
+    if (fresh) { const c = hand.addClass(code, Babel, { start: root, name: cls }); if (c.error) continue; code = c.code; }
+    const next = fresh ? P.addCss(back(code), P.onlyFor(own, fresh), me.text.replace(/\*\//g, '').slice(0, 80)) : back(code);
+    if (next === html || compile(findScript(next).code, Babel).error) continue;
+    job.spot = { s: start, nth: one ? one.k - 1 : 0, component: target.name };
+    made(job, next, me.text, true); return true;
+  }
+  it.note = 'The part alone was not enough for this, so its section was changed.';
+  return false;
+}
+
 /** A change, made as small as it can be: one section, a new section, or the CSS. The whole page is written again only when that fails. */
 async function change(job, me, target) {
   const it = job.it, p = job.project, html = page(p), data = p.data, broken = !!compile(findScript(html)?.code || '', window.Babel).error;
@@ -507,6 +603,7 @@ async function change(job, me, target) {
   // so are words that are given exactly: the model would only copy them, and not always right
   const exact = !me.web && hand.wordsWish(me.text), code1 = exact && findScript(html), said = code1 && hand.setWords(code1.code, window.Babel, exact, target?.s);
   if (said) { it.kind = 'words'; return made(job, html.slice(0, code1.from) + said.code + html.slice(code1.to), me.text); }
+  if (target?.jsx && !me.web && await changeItem(job, me, target)) return;
   const extra = await research(job, me), own = /photo|picture|image|logo/i.test(me.text) ? withOwn(p, NOTHING).text : '';
   job.known = extra.text;
   const wish = [extra.text.replace('End the page with a small Sources list that links to the ones used.', 'Name the source under the text, with its link.'), own, full(me)].filter(Boolean).join('\n\n');
@@ -550,6 +647,8 @@ async function change(job, me, target) {
   }
   if (next && next !== html && (!compile(findScript(next)?.code || '', window.Babel).error || repair(next, window.Babel)?.clean || (broken && where !== 'STYLE'))) return made(job, next, me.text);
 
+  // about a chosen part the rest of the page is never written again
+  if (target?.jsx) { it.note = ''; it.error = 'The model could not make this change here. The page is as it was. Say exactly what should be different, or change it by hand.'; return; }
   if (!all) console.info('Small change not used:', where, got ? (next === html ? 'nothing changed' : next ? compile(findScript(next)?.code || '', window.Babel).error : 'could not be put back') : 'too long', got);
   it.note = all ? 'A new part changes several places of this page, so the whole page was written again.' : 'A small change did not work out, so the whole page was written again.';
   it.kind = 'whole'; it.steps = ['Whole page']; live();
@@ -582,13 +681,13 @@ function reply(m) {
     fill(el, m.text ? prose(m.text) : m.live && h('p', { class: 'soft' }, 'Thinking…'));
   } else {
     const v = m.version && S.project.versions.findIndex((x) => x.id === m.version);
-    const stage = m.live ? m.looking || (m.reading !== undefined && m.reading < 1 ? `Reading the request, ${Math.round(m.reading * 100)}%` : m.kind === 'part' ? 'Changing one section' : m.kind === 'add' ? 'Adding a section' : m.kind === 'look' ? 'Changing the look' : m.kind === 'whole' ? 'Writing the whole page again' : m.steps.length ? 'Writing the page' : 'Planning the page') : '';
+    const stage = m.live ? m.looking || (m.reading !== undefined && m.reading < 1 ? `Reading the request, ${Math.round(m.reading * 100)}%` : m.kind === 'item' ? 'Changing this part' : m.kind === 'part' ? 'Changing one section' : m.kind === 'add' ? 'Adding a section' : m.kind === 'look' ? 'Changing the look' : m.kind === 'whole' ? 'Writing the whole page again' : m.steps.length ? 'Writing the page' : 'Planning the page') : '';
     fill(el,
       stage && h('div', null, stage),
       m.think && h('details', { open: m.live && !!m.open }, h('summary', null, 'Its plan'), h('pre', null, m.think)),
       m.live && m.steps.length > 0 && h('ul', { class: 'steps' }, m.steps.filter((s, i, all) => i === all.length - 1 || !/Icon$/.test(s)).map(say).map((s, i, all) => h('li', { class: i === all.length - 1 ? 'now' : '' }, s))),
       !m.live && v >= 0 && m.version && h('div', { class: 'made' },
-        h('span', null, m.kind === 'part' ? `Changed “${say(m.steps[0])}”.` : m.kind === 'add' ? `Added “${say(m.steps[0])}”.` : m.kind === 'words' ? 'Changed the words.' : m.kind === 'chart' ? 'Changed the chart.' : m.kind === 'look' ? 'Changed the styles.' : m.kind === 'whole' ? 'Changed the page.' : `Made a page with ${m.steps.filter((s) => !/Icon$/.test(s)).length} parts.`),
+        h('span', null, m.kind === 'part' ? `Changed “${say(m.steps[0])}”.` : m.kind === 'add' ? `Added “${say(m.steps[0])}”.` : m.kind === 'item' ? 'Changed this part, and nothing else.' : m.kind === 'words' ? 'Changed the words.' : m.kind === 'chart' ? 'Changed the chart.' : m.kind === 'look' ? 'Changed the styles.' : m.kind === 'whole' ? 'Changed the page.' : `Made a page with ${m.steps.filter((s) => !/Icon$/.test(s)).length} parts.`),
         v !== S.project.current ? h('button', { onclick: () => goVersion(v) }, `Show version ${v + 1}`) : [h('span', { class: 'soft' }, `Version ${v + 1}`), v > 0 && m.kind !== 'new' && h('button', { title: `Back to version ${v}. This one is kept`, onclick: () => goVersion(v - 1) }, 'Undo this')]));
   }
   if (m.web) {
@@ -607,7 +706,7 @@ function again(m) {
   if (!ready()) return;
   const list = S.project.messages, me = list[list.indexOf(m) - 1];
   list.splice(list.indexOf(m) - 1, 2);
-  drawMessages(false); submit(me.text, { mode: me.mode, plot: me.plot, fresh: m.kind === 'new', target: me.about ? { name: me.about, tag: '', classes: [], text: '' } : null });
+  drawMessages(false); submit(me.text, { mode: me.mode, plot: me.plot, fresh: m.kind === 'new', target: me.target || null });
 }
 /** Paragraphs, lists, bold and code: all an answer needs. */
 function prose(text) {
@@ -626,7 +725,7 @@ function prose(text) {
 function drawMessages(down = true) {
   const box = $('messages'), list = S.project.messages;
   if (!list.length) return fill(box, starter());
-  fill(box, list.map((m) => (m.role === 'me' ? h('div', { class: 'me' }, m.about && h('span', { class: 'about' }, say(m.about)), m.text, m.plot && h('span', { class: 'about' }, m.plot.words)) : reply(m))));
+  fill(box, list.map((m) => (m.role === 'me' ? h('div', { class: 'me' }, m.about && h('span', { class: 'about' }, m.target ? m.about : say(m.about)), m.text, m.plot && h('span', { class: 'about' }, m.plot.words)) : reply(m))));
   if (down) box.scrollTop = box.scrollHeight;
 }
 let frame = 0;
@@ -670,10 +769,10 @@ function drawSend() {
   b.textContent = stop ? 'Stop' : S.job ? 'Queue' : S.mode === 'ask' ? 'Ask' : page() ? 'Change' : 'Build';
   b.title = S.job && typed ? 'Do this after what the model is doing now' : '';
   b.classList.toggle('stop', stop); b.classList.toggle('go', !stop);
-  $('ask').placeholder = S.mode === 'ask' ? 'Ask for ideas, wording or a second opinion' : S.target ? `What should change in “${say(S.target.name)}”?` : S.job ? 'Type the next request: it waits for its turn' : page() ? 'Describe a change, or press Edit and click a part of the page' : 'Describe the page you want';
+  $('ask').placeholder = S.mode === 'ask' ? 'Ask for ideas, wording or a second opinion' : S.target ? `What should change in “${nameOf(S.target)}”?` : S.job ? 'Type the next request: it waits for its turn' : page() ? 'Describe a change, or press Edit and click a part of the page' : 'Describe the page you want';
 }
 function drawChips() {
-  fill($('chips'), S.target && h('span', { class: 'chip target' }, h('span', null, say(S.target.name) + (S.target.text ? `: ${S.target.text.slice(0, 34)}` : '')), h('button', { type: 'button', 'aria-label': 'Change the whole page instead', onclick: () => { S.target = null; if (S.editing) editing(true); drawChips(); } }, '×')),
+  fill($('chips'), S.target && h('span', { class: 'chip target' }, h('span', null, nameOf(S.target) + (S.target.text ? `: ${S.target.text.slice(0, 34)}` : '')), h('button', { type: 'button', 'aria-label': 'Change the whole page instead', onclick: () => { S.target = null; if (S.editing) editing(true); drawChips(); } }, '×')),
     S.plot && h('span', { class: 'chip' }, h('span', null, S.plot.words), h('button', { type: 'button', 'aria-label': 'Leave this chart out', onclick: () => { S.plot = null; drawChips(); } }, '×')),
     Object.values(S.project.data).map((t) => h('span', { class: 'chip' }, h('span', null, `${t.file}, ${t.rows.length} rows`), h('button', { type: 'button', 'aria-label': 'Remove ' + t.file, onclick: (e) => removeTable(t, e.currentTarget) }, '×'))),
     (S.project.photos || []).filter((x) => x.own && !x.off).map((x) => h('span', { class: 'chip' }, h('img', { src: S.project.images[x.url], alt: '' }), h('span', null, x.title), h('button', { type: 'button', 'aria-label': 'Do not use ' + x.title, onclick: () => { x.off = true; save(); drawChips(); } }, '×'))));
@@ -857,7 +956,7 @@ function setTab(t) {
   $('preview-tools').hidden = t !== 'preview';
   if (t === 'data') drawData();
   if (t === 'preview') viewer.fit();
-  drawHand();
+  drawHand(); drawNote();
 }
 const pops = { project: 'projects', colours: 'colour-list', version: 'version-list', export: 'export-list' };
 function closePops() { for (const [b, p] of Object.entries(pops)) { $(p).hidden = true; $(b).setAttribute('aria-expanded', false); } }

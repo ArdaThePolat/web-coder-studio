@@ -217,6 +217,33 @@ export function part({ html, name, change, picked, data = {} }) {
     picked ? `The change is about this element: <${picked.tag}${picked.classes.length ? ` className="${picked.classes.join(' ')}"` : ''}>${picked.text ? ` with the text "${picked.text}"` : ''}.` : '', `Change: ${change}`].filter(Boolean).join('\n\n')];
 }
 
+const ITEM = 'You edit one element of a React page. You get the element, the section it stands in, the CSS rules for it, and a change to make. Return the complete new version of that element in one ```jsx block, then in one ```css block only the rules that are new or different. Only this element changes. Keep its handlers, its values in braces and everything the change does not mention.';
+/** Change one element: [system, user]. looks: its JSX stays, only rules are asked for. */
+export function item({ html, name, change, jsx, text = '', data = {}, looks = false }) {
+  const code = component(html, name)?.code || '';
+  return [looks ? 'You restyle one element of a web page. You get the element, the CSS rules for it, and a change to make. Return in one ```css block only the rules that are new or different for this element. Do not repeat rules that stay the same.' : ITEM,
+    [!looks && code.length < 7000 && code.trim() !== jsx && `The section it stands in, component ${name}, which stays as it is:\n\`\`\`jsx\n${code}\n\`\`\``, `CSS it uses:\n\`\`\`css\n${cssFor(html, jsx, 6000)}\n\`\`\``, ...extras(change + jsx, data),
+      `The element:\n\`\`\`jsx\n${jsx}\n\`\`\``, text && `On the page it reads: "${text}"`, `Change: ${change}`].filter(Boolean).join('\n\n')];
+}
+/**
+ * Rules for one element only: `own` is a selector that no other element has. Each rule holds for the
+ * element itself and for what is inside it, wherever in the rule's selector they stand. Variables set
+ * for the whole page are set for the element.
+ */
+export function onlyFor(own, rules) {
+  const outside = (s) => { const out = ['']; let depth = 0; for (const c of s) { if (/[([]/.test(c)) depth++; else if (/[)\]]/.test(c)) depth--; if (c === ',' && !depth) out.push(''); else out[out.length - 1] += c; } return out.map((x) => x.trim()).filter(Boolean); };
+  const scope = (sel) => {
+    if (/^(?::root|html|body|#root|\*)$/.test(sel)) return [own];
+    const parts = sel.match(/(?:\[[^\]]*\]|\([^)]*\)|[^\s>+~[(])+|\s*[>+~]\s*|\s+/g) || [sel];
+    // .hero .title → the title itself inside a hero, the hero itself, or either inside the element
+    const at = parts.map((p, i) => (/^\s*[>+~]?\s*$/.test(p) ? -1 : i)).filter((i) => i >= 0);
+    return [...at.map((i) => parts.map((p, j) => (j === i ? p.replace(/^((?:[\w-]+|\*)?(?:[.#][\w-]+|\[[^\]]*\])*)/, `$1${own}`) : p)).join('')), `${own} ${sel}`];
+  };
+  return print(rulesOf(rules).map((r) => (/keyframes/i.test(r.at) ? r : { ...r, sel: [...new Set(outside(r.sel).flatMap(scope))].join(', ') })));
+}
+/** A class for an element that no other has yet. */
+export const freshClass = (html) => { let n = 1; while (html.includes(`edit-${n}`)) n++; return `edit-${n}`; };
+
 const LOOK = 'You restyle web pages. You get the CSS of a page and a change to make. Return in one ```css block only the rules that are new or different: change the variables in :root when that is enough. Do not repeat rules that stay the same.';
 /** Change the look of the whole page: [system, user]. */
 export const look = ({ html, change }) => [LOOK, `CSS of the page "${titleOf(html)}":\n\`\`\`css\n${fit(rulesOf(css(html)), 24000)}\n\`\`\`\n\nChange: ${change}`];
@@ -287,6 +314,9 @@ export function spell(html, request, before = '') {
 
 /** Names of the request, by their letters, that are nowhere on the page: a small model does not know how to spell them. */
 export const lost = (html, request) => [...new Set(request.match(/\p{Lu}[\p{L}\p{M}]{3,}/gu) || [])].filter((w) => /[^\x00-\x7f]/.test(w) && !html.toLowerCase().includes(w.toLowerCase())).slice(0, 3);
+
+/** Of the rules a reply holds, those the page does not have word for word. */
+export function newRules(html, rules) { const key = (r) => (r.at + r.sel + r.body).replace(/[\s;]/g, ''), have = new Set(rulesOf(css(html)).map(key)); return print(rulesOf(rules).filter((r) => r.body && !have.has(key(r)))); }
 
 /** Put a changed component back. Null when the reply does not hold it. */
 export function applyPart(html, name, jsx, rules = '') {

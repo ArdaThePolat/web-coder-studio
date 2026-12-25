@@ -49,12 +49,18 @@ function swap() {
   if (hands.flash) { tell({ studio: 'flash', name: hands.flash }); hands.flash = ''; }
 }
 // changing by hand: whether it is on, and which part is chosen, for the next page too
-const hands = { on: false, s: null, nth: 0, flash: '' };
-export function edit(yes) { hands.on = yes; if (!yes) hands.s = null; tell({ studio: 'pick', on: yes }); if (yes && hands.s !== null) tell({ studio: 'choose', s: hands.s, nth: hands.nth }); }
+const hands = { on: false, asking: false, s: null, nth: 0, flash: '' };
+export function edit(yes, asking = hands.asking) { hands.on = yes; hands.asking = asking; if (!yes) hands.s = null; tell({ studio: 'pick', on: yes, asking }); if (yes && hands.s !== null) tell({ studio: 'choose', s: hands.s, nth: hands.nth }); }
 export function chosen(c) { hands.s = c ? c.s : null; hands.nth = c?.nth || 0; }
 /** Light up the section that changed, once the page is there. */
 export function flash(name) { if (loading) hands.flash = name; else tell({ studio: 'flash', name }); }
-export const say = (what) => { shown?.el.focus(); tell({ studio: what }); };
+/** The model has finished: the page may be changed by hand again. */
+export const asking = (yes) => { hands.asking = yes; };
+/** Whether a part may be dropped where it is now. */
+export const can = (m) => tell({ studio: 'can', ...m });
+/** A place in the page, as a place in the stage. */
+export function spot({ x, y, w, h }) { const f = shown?.el.getBoundingClientRect(), s = $('stage').getBoundingClientRect(); return f && { x: f.left - s.left + x * scale, y: f.top - s.top + y * scale, w: w * scale, h: h * scale, W: s.width, H: s.height }; }
+export const say = (what) => { shown?.el.focus(); if (what !== 'focus') tell({ studio: what }); };
 export function clear() { if (loading) drop(loading); if (shown) drop(shown); shown = loading = null; scroll = 0; }
 export const vars = (v) => shown?.el.contentWindow?.postMessage({ studio: 'vars', vars: v }, '*');
 export const present = () => { const f = shown?.el; if (f) { f.requestFullscreen().catch(() => {}); f.focus(); } };

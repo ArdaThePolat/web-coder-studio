@@ -16,16 +16,20 @@ export const marks = ({ types: t }) => ({ visitor: { Program(path) {
   } });
 } } });
 
-/** Every JSX element and string of the code, with the way up to its parents. */
+/** Every JSX element and string of the code, with the way up to its parents. The last reading is kept: a drag asks many times. */
+let last = {};
 function read(code, Babel) {
-  const found = { elements: [], strings: [] };
+  if (last.code === code) return last.found;
+  const found = { elements: [], strings: [], globals: [] };
   // parse only: a preset would rewrite the tree while it is being read
   Babel.transform(code, { parserOpts: { plugins: ['jsx'] }, filename: 'page.jsx', code: false, plugins: [() => ({ visitor: { Program(path) {
     path.traverse({
-      JSXElement(p) { found.elements.push({ node: p.node, parent: p.parent, up: p.getAncestry().slice(1).map((a) => a.node) }); },
+      JSXElement(p) { found.elements.push({ node: p.node, path: p, parent: p.parent, up: p.getAncestry().slice(1).map((a) => a.node) }); },
       StringLiteral(p) { found.strings.push({ node: p.node, parent: p.parent }); },
     });
+    found.globals = Object.keys(path.scope.globals);
   } } })] });
+  last = { code, found };
   return found;
 }
 const NO = (why) => ({ error: why });
@@ -111,19 +115,41 @@ const real = (c) => !(c.type === 'JSXText' && !c.value.trim()) && !(c.type === '
 /** From the line break before an element to its end: what goes when it goes. */
 const span = (code, n) => { const m = /\n[ \t]*$/.exec(code.slice(0, n.start)); return [m ? m.index : n.start, n.end]; };
 
-export function remove(code, Babel, { start, section }) {
-  const p = piece(read(code, Babel), start, section); if (p.error) return p;
+/**
+ * The list an element is one of, when the page draws it from an array written in the code:
+ * list.map((x) => <li>…</li>). `of` is how many the page shows: with another number something was
+ * filtered, and which entry is which cannot be told.
+ */
+function entries(el, of) {
+  if (!el || of < 2) return null;
+  const up = el.up, call = up.find((n) => n.type === 'CallExpression'), f = up[0]?.type === 'ArrowFunctionExpression' ? up[0] : up[0]?.type === 'ReturnStatement' ? up[2] : null;
+  if (!call || !f || call.arguments[0] !== f || call.callee.property?.name !== 'map') return null;
+  let list = call.callee.object;
+  if (list.type === 'Identifier') { const b = el.path.scope.getBinding(list.name); list = b?.constant ? b.path.node.init : null; }
+  return list?.type === 'ArrayExpression' && list.elements.length === of && list.elements.every((e) => e && e.type !== 'SpreadElement') ? list.elements : null;
+}
+/** The entries in another order, each with its own text; what stands between them stays. */
+const reorder = (code, list, order) => { let out = code.slice(0, list[0].start); list.forEach((e, i) => { const n = list[order[i]]; out += code.slice(n.start, n.end) + (i < list.length - 1 ? code.slice(e.end, list[i + 1].start) : ''); }); return out + code.slice(list.at(-1).end); };
+
+export function remove(code, Babel, { start, section, nth = 0, of = 1 }) {
+  const all = read(code, Babel), list = entries(at(all, start), of);
+  if (list) { const i = nth, [a, b] = i < list.length - 1 ? [list[i].start, list[i + 1].start] : [list[i - 1].end, list[i].end]; return put(code, a, b, ''); }
+  const p = piece(all, start, section); if (p.error) return p;
   if (p.stands) return put(code, p.el.node.start, p.el.node.end, p.stands);
   const [a, b] = span(code, p.el.node); return put(code, a, b, '');
 }
-export function duplicate(code, Babel, { start, section }) {
-  const p = piece(read(code, Babel), start, section); if (p.error) return p;
+export function duplicate(code, Babel, { start, section, nth = 0, of = 1 }) {
+  const all = read(code, Babel), list = entries(at(all, start), of);
+  if (list) { const e = list[nth], gap = nth ? code.slice(list[nth - 1].end, e.start) : list[1] ? code.slice(e.end, list[1].start) : ', '; return put(code, e.end, e.end, gap + code.slice(e.start, e.end)); }
+  const p = piece(all, start, section); if (p.error) return p;
   if (p.stands) return NO('This part is shown on a condition and cannot be doubled here.');
   const [a, b] = span(code, p.el.node); return put(code, b, b, code.slice(a, b));
 }
 /** Swap with the neighbour before (-1) or after (1). */
-export function move(code, Babel, { start, section, by }) {
-  const p = piece(read(code, Babel), start, section); if (p.error) return p;
+export function move(code, Babel, { start, section, by, nth = 0, of = 1 }) {
+  const all = read(code, Babel), items = entries(at(all, start), of);
+  if (items) { const to = nth + by; if (!items[to]) return NO(by < 0 ? 'It is the first one already.' : 'It is the last one already.'); const order = items.map((_, i) => (i === nth ? to : i === to ? nth : i)); return { code: reorder(code, items, order), start, nth: to }; }
+  const p = piece(all, start, section); if (p.error) return p;
   if (p.stands) return NO('This part is shown on a condition and cannot be moved here.');
   const list = p.el.parent.children.filter(real), i = list.indexOf(p.el.node), other = list[i + by];
   if (!other) return NO(by < 0 ? 'It is the first one already.' : 'It is the last one already.');
@@ -133,10 +159,81 @@ export function move(code, Babel, { start, section, by }) {
   return { code: next, start: p.el.node.start === start ? (by < 0 ? x.start : x.start + (y.end - y.start) + (y.start - x.end)) : undefined };
 }
 
+/** Names an element uses that only exist around it: the props of its component, the entry of a list. */
+function local(el) {
+  const { start, end } = el.node, names = new Map();
+  const see = (p) => { const b = p.scope.getBinding(p.node.name); if (b && b.scope.block.type !== 'Program' && !(b.scope.block.start >= start && b.scope.block.end <= end)) names.set(p.node.name, b); };
+  el.path.traverse({ Identifier(p) { if (p.isReferencedIdentifier()) see(p); }, JSXIdentifier(p) { if (p.parent.type !== 'JSXAttribute') see(p); } });
+  return names;
+}
+/**
+ * Put an element before or after another one: { start, section, nth, of }, to: the same of the other,
+ * side: 'before' | 'after'. Entries of one list change places in the list.
+ */
+export function moveTo(code, Babel, { start, section, nth = 0, of = 1, to, side }) {
+  const all = read(code, Babel), a = at(all, start), b = at(all, to.start);
+  if (!a || !b) return NO('This part is not in the page’s own code.');
+  if (a === b) {
+    const list = entries(a, of); if (!list) return NO('This is one of a list the page draws from its data. Change the list in the Code tab, or ask for it.');
+    const order = list.map((_, i) => i).filter((i) => i !== nth), put = order.indexOf(to.nth) + (side === 'after' ? 1 : 0);
+    if (nth === to.nth) return { code, start, nth };
+    order.splice(put, 0, nth); return { code: reorder(code, list, order), start, nth: put };
+  }
+  if (entries(a, of)) return NO('It is one of a list: it can change places with the others, but not leave them.');
+  const p = piece(all, start, section); if (p.error) return p;
+  if (p.stands) return NO('This part is shown on a condition and cannot be moved here.');
+  // a whole section goes beside a whole section, a part of one beside another part
+  const root = p.el !== a, uses = all.elements.filter(({ node }) => node.openingElement.name.name === to.section);
+  const q = root ? (uses.length === 1 && ['JSXElement', 'JSXFragment'].includes(uses[0].parent.type) ? { el: uses[0] } : NO('It cannot go there.')) : piece(all, to.start, to.section);
+  if (q.error || q.stands || (!root && q.el !== b)) return NO('It cannot go there.');
+  const x = p.el.node, y = q.el.node;
+  if (y.start >= x.start && y.end <= x.end) return NO('It cannot go into itself.');
+  for (const [name, b1] of local(p.el)) if (q.el.path.scope.getBinding(name) !== b1) return NO('It uses something that only exists where it is now.');
+  const near = q.el.parent.children, i = near.indexOf(y), next = near[i + (side === 'after' ? 1 : -1)], pad = /(?:^|\n)([ \t]*)[^\n]*$/.exec(code.slice(0, y.start))[1];
+  const inline = next?.type === 'JSXText' && next.value.trim() && !/\n/.test(side === 'after' ? /^\s*/.exec(next.value)[0] : /\s*$/.exec(next.value)[0]), gap = inline ? ' ' : '\n' + pad, text = code.slice(x.start, x.end);
+  const where = side === 'after' ? y.end : y.start, add = side === 'after' ? gap + text : text + gap, [from, end] = span(code, x), offset = side === 'after' ? gap.length : 0;
+  if (where <= from) return { code: code.slice(0, where) + add + code.slice(where, from) + code.slice(end), start: root ? undefined : where + offset };
+  if (where >= end) return { code: code.slice(0, from) + code.slice(end, where) + add + code.slice(where), start: root ? undefined : where - (end - from) + offset };
+  return { code, start };       // beside itself: nothing to do
+}
+
+/** The element at `start` as it is written: what is asked about it is asked with this. */
+export function snippet(code, Babel, start) {
+  const el = at(read(code, Babel), start); if (!el) return null;
+  return { jsx: code.slice(el.node.start, el.node.end), tag: el.node.openingElement.name.name, open: code.slice(el.node.start, el.node.openingElement.end) };
+}
+/** Where an element is now that was at `start` when it was chosen: the page may have changed since. -1 when it cannot be told. */
+export function find(code, Babel, { start, jsx }) {
+  if (code.startsWith(jsx, start) && at(read(code, Babel), start)) return start;
+  const same = read(code, Babel).elements.filter(({ node }) => code.slice(node.start, node.end) === jsx);
+  return same.length === 1 ? same[0].node.start : -1;
+}
+/** Another version of one element, in its place. Everything around it stays as it is, letter by letter. */
+export function setItem(code, Babel, { start, jsx }) {
+  const all = read(code, Babel), el = at(all, start); if (!el) return NO('This part is not in the page’s own code.');
+  jsx = jsx.trim().replace(/;$/, '').replace(/^\(\s*([\s\S]*?)\s*\)$/, '$1').trim();
+  let one; try { one = read(`(${jsx})`, Babel); } catch { return NO('The new version is not whole.'); }
+  const root = one.elements.find((e) => e.node.start === 1);
+  if (!root || root.node.end !== jsx.length + 1) return NO('The new version is not one element.');
+  const old = code.slice(el.node.start, el.node.end);
+  for (const [does] of old.matchAll(/\son[A-Z]\w+=/g)) if (!jsx.includes(does.trim())) return NO('The new version lost what happens on a click.');
+  const next = put(code, el.node.start, el.node.end, jsx), known = new Set(all.globals), odd = read(next.code, Babel).globals.filter((g) => !known.has(g) && !/^(?:React|ReactDOM|window|document|console|Math|Date|Number|String|Array|Object|JSON|Intl|undefined|navigator|location|setTimeout|clearTimeout|alert|DataChart|Photo|DATA)$/.test(g));
+  return odd.length ? NO(`The new version uses ${odd[0]}, which the page does not have.`) : { ...next, start };
+}
+/** Give an element one more class. */
+export function addClass(code, Babel, { start, name }) {
+  const el = at(read(code, Babel), start); if (!el) return NO('This part is not in the page’s own code.');
+  const attr = el.node.openingElement.attributes.find((a) => a.type === 'JSXAttribute' && a.name.name === 'className'), v = attr?.value;
+  if (!attr) return { ...put(code, el.node.openingElement.name.end, el.node.openingElement.name.end, ` className="${name}"`), start };
+  if (v.type === 'StringLiteral') return { ...(v.value.split(/\s+/).includes(name) ? { code } : put(code, v.end - 1, v.end - 1, ' ' + name)), start };
+  return { ...put(code, v.expression.start, v.expression.end, `"${name} " + (${code.slice(v.expression.start, v.expression.end)})`), start };
+}
+
 /** What can be done with the element at `start`. */
-export function about(code, Babel, start, section) {
+export function about(code, Babel, start, section, nth = 0, of = 1) {
   const all = read(code, Babel), el = at(all, start), p = piece(all, start, section);
   if (!el) return { move: false };
+  const items = entries(el, of); if (items) return { move: true, up: nth > 0, down: nth < items.length - 1, remove: true, entry: true, whole: '' };
   const list = p.el?.parent.children?.filter(real) || [], i = list.indexOf(p.el?.node);
   return { move: !p.error && !p.stands && i >= 0, up: i > 0 && list[i - 1].type !== 'JSXText', down: i >= 0 && i < list.length - 1 && list[i + 1].type !== 'JSXText', remove: !p.error, why: p.error, whole: p.el && p.el !== el ? section : '' };
 }
