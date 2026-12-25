@@ -131,3 +131,30 @@ export function about(code, Babel, start, section) {
   const list = p.el?.parent.children?.filter(real) || [], i = list.indexOf(p.el?.node);
   return { move: !p.error && !p.stands && i >= 0, up: i > 0 && list[i - 1].type !== 'JSXText', down: i >= 0 && i < list.length - 1 && list[i + 1].type !== 'JSXText', remove: !p.error, why: p.error, whole: p.el && p.el !== el ? section : '' };
 }
+
+const COLOURS = { green: '#0f8a4b', blue: '#257de0', red: '#d6392f', orange: '#e8701a', purple: '#6a4ce2', violet: '#6a4ce2', teal: '#0f8b8d', turquoise: '#12a3a3', pink: '#d9488f', yellow: '#d9a300', gold: '#b8860b', brown: '#8a5a33', navy: '#1f3a68', black: '#222222', 'gr[ae]y': '#6b7280' };
+/** A request about nothing but a chart's colour, size or kind: { colors, by, type }. Null for any other. */
+export function chartWish(text) {
+  if (!/\b(?:chart|graph|bars?|line|donut|pie)\b/i.test(text) || text.length > 140 || /\b(?:add|insert|remove|delete|heading|title|text|words?|section|table|background|label|axis|legend|every|all|page|filter|total|move)\b|["“']/i.test(text)) return null;
+  const wish = {}, hex = /#[\da-f]{6}\b/i.exec(text)?.[0];
+  for (const m of text.matchAll(new RegExp(`\\b(${Object.keys(COLOURS).join('|')})\\b`, 'gi'))) {
+    if (/(?:\bnot?|n't|\blike|\bof|\bfrom|\bthan|\bhate)\s+(?:\w+\s+)?$/i.test(text.slice(0, m.index))) continue;       // "no blue", "instead of blue"
+    wish.colors ??= Object.entries(COLOURS).find(([k]) => new RegExp(`^${k}$`, 'i').test(m[1]))[1];
+  }
+  if (hex) wish.colors = hex;
+  if (/\b(?:big(?:ger)?|larger?|taller|higher)\b/i.test(text)) wish.by = 120; else if (/\b(?:small(?:er)?|shorter|lower)\b/i.test(text)) wish.by = -80;
+  const kind = /\b(?:to|into|as|a|an)\s+(?:a\s+|an\s+)?(bar|line|area|donut|pie)\b/i.exec(text); if (kind) wish.type = kind[1].toLowerCase();
+  return Object.keys(wish).length ? wish : null;
+}
+/** Grant it: on the chart at `start`, the one the words name, or the only one. Null when it is not clear which. */
+export function setChart(code, Babel, wish, text, start) {
+  const all = read(code, Babel).elements.filter(({ node }) => CHART.test(node.openingElement.name.name)).map(({ node }) => ({ start: node.openingElement.start, name: node.openingElement.name.name, open: node.openingElement }));
+  const by = (n) => n.replace(/^.*By/, '').toLowerCase(), named = all.filter((c) => c.name !== 'DataChart' && new RegExp(`\\b${by(c.name)}`, 'i').test(text));
+  const one = all.find((c) => c.start === start) || (named.length === 1 ? named[0] : all.length === 1 ? all[0] : null);
+  if (!one) return null;
+  const now = one.open.attributes.find((a) => a.name?.name === 'height')?.value, tall = parseInt(now?.value ?? now?.expression?.value, 10) || 300;
+  const set = { ...(wish.colors ? { colors: wish.colors } : {}), ...(wish.by ? { height: String(Math.max(160, Math.min(900, tall + wish.by))) } : {}), ...(wish.type ? { type: wish.type } : {}) };
+  // the element stays where it is: attributes go in after its name
+  for (const [name, value] of Object.entries(set)) code = setAttribute(code, Babel, { start: one.start, name, value }).code;
+  return { code };
+}

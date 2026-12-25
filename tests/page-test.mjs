@@ -158,6 +158,13 @@ test('spreadsheets as people export them', () => {
   const titled = parseTable('Spring term report,,,\n,,,\nClass,Teacher,Attendance %,Fee\nMaths,Ms A,92%,"$1,200"\nArt,Ms B,N/A,$900', 'r.csv'); assert.deepEqual(Object.keys(titled.rows[0]), ['Class', 'Teacher', 'Attendance %', 'Fee']); assert.equal(titled.rows[0].Fee, 1200);
   assert.equal(parseTable('team,n\nTotally Fit,3\nOthers,4\nTotally Fit,5', 'x.csv').rows.length, 3); assert.throws(() => parseTable('PK\x03\x04...', 'x.xlsx'), /export it as CSV/);
 });
+test('a plain wish about a chart is granted without the model', () => {
+  assert.deepEqual(hand.chartWish('pls chart of class more big and color green, i no like blue'), { colors: '#0f8a4b', by: 120 }); assert.deepEqual(hand.chartWish('make the chart a donut'), { type: 'donut' }); assert.deepEqual(hand.chartWish('Make the line chart orange instead of blue'), { colors: '#e8701a' });
+  for (const other of ['Add a green chart of sales', 'make the heading green', 'Give the chart a larger title', 'explain the chart', 'Make the chart section green']) assert.equal(hand.chartWish(other), null, other);
+  const code = 'function A() { return <div><RevenueByMonth /><RevenueByClass height="400" /><TotalRevenue /></div>; }', wish = { colors: '#0f8a4b', by: 120, type: 'pie' };
+  assert.equal(hand.setChart(code, Babel, wish, 'chart of class').code, code.replace('<RevenueByClass height="400"', '<RevenueByClass type="pie" colors="#0f8a4b" height="520"'));
+  assert.equal(hand.setChart(code, Babel, wish, 'the chart'), null, 'two charts and no name'); assert.ok(hand.setChart(code, Babel, wish, 'this chart', code.indexOf('<RevenueByMonth')).code.includes('<RevenueByMonth type="pie"'));
+});
 test('figures that are not in the data are named', () => {
   const t = parseTable('month,class,students,revenue\n2026-01,Vinyasa,142,630\n2026-01,Yin,130,450\n2026-02,Vinyasa,148,720\n2026-02,Yin,128,420', 'c.csv'), data = { c: t };
   assert.ok(facts(t).some((f) => f === 'students by class: Vinyasa 290; Yin 258.'));

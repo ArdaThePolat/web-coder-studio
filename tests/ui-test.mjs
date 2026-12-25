@@ -130,6 +130,7 @@ const parts = {
     const canvas = () => g.frame2().evaluate(() => { const c = Chart.getChart(document.querySelector('canvas')); return [c.config.type, c.canvas.parentNode.offsetHeight, c.data.datasets[0].backgroundColor].join(); });
     await g.select('#hand select', 'bar'); await wait(1200); await g.evaluate(() => [...document.querySelectorAll('#hand button')].find((b) => b.textContent === 'Taller').click()); await wait(1200); await g.$eval('#hand input[type=color]', (e) => { e.value = '#0a7f2e'; e.dispatchEvent(new Event('change')); }); await wait(1200);
     ok('and made a green, taller bar chart', await canvas() === 'bar,360,#0a7f2e', await canvas()); await g.evaluate(() => [...document.querySelectorAll('#hand button')].find((b) => b.textContent === 'Done').click()); await wait(200);
+    { const n = +(/of (\d+)/.exec(await g.text('#version'))[1]); await g.submit('Make the chart by month orange and bigger'); await g.version(n + 1); await wait(1200); ok('a plain wish about a chart is granted at once', await canvas() === 'bar,480,#e8701a' && /Changed the chart/.test(await g.text('#messages')), await canvas()); }
     const total = () => g.frame2().evaluate(() => /Total units\s+([\d,]+)/.exec(document.body.innerText)?.[1]), all = await total();
     await g.frame2().evaluate(() => [...document.querySelectorAll('[role=group] button')].find((b) => b.textContent === 'North').click()); await wait(100);
     ok('a filter changes the totals', all === '4,332' && await total() === '1,662', all + ' ' + await total());

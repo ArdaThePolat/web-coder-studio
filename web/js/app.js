@@ -148,7 +148,7 @@ viewer.listen((m) => {
   else if (!S.editing || working()) { /* the rest only counts while the page is being changed by hand */ }
   else if (m.studio === 'picked') {
     S.chosen = m.none ? null : m;
-    S.target = m.component && component(page(), m.component) ? { name: m.component, tag: m.tag, classes: m.classes || [], text: m.text } : null;
+    S.target = m.component && component(page(), m.component) ? { name: m.component, s: m.s, tag: m.tag, classes: m.classes || [], text: m.text } : null;
     viewer.chosen(S.chosen); setMode('build'); drawChips(); drawHand();
   } else if (m.studio === 'typed') applyEdit((c) => hand.setText(c, window.Babel, { start: m.s, was: String(m.was), now: String(m.now), nth: m.nth, of: m.of }));
   else if (m.studio === 'notext') toast('There is no text of its own here. Double-click the words themselves.');
@@ -468,7 +468,7 @@ function made(job, html, label) {
   if (fixed) { html = fixed.html; if (fixed.clean) it.note = [it.note, 'A small slip in the code was put right.'].filter(Boolean).join(' '); }
   const odd = P.strange(html, page(p), p.data, full(me || { text: '' }));
   if (odd.length) it.note = [it.note, `Not in your data or its totals: ${odd.slice(0, 6).join(', ')}${odd.length > 6 ? ' and more' : ''}. Check ${odd.length > 1 ? 'them' : 'it'} before you share this.`].filter(Boolean).join(' ');
-  if (Object.keys(p.data).length && it.kind !== 'new' && /chart|graph/i.test(me?.text || '') && P.isLooks(me.text)) it.note = [it.note, 'A chart’s kind, size and colour can be set exactly by hand: press Edit and click the chart.'].filter(Boolean).join(' ');
+  if (Object.keys(p.data).length && !['new', 'chart'].includes(it.kind) && /chart|graph/i.test(me?.text || '') && P.isLooks(me.text)) it.note = [it.note, 'A chart’s kind, size and colour can be set exactly by hand: press Edit and click the chart.'].filter(Boolean).join(' ');
   if (it.kind === 'new' && !it.note) it.note = Object.keys(p.data).length ? 'The charts and totals come from your data. Read the sentences around them once: the model wrote those.'
     : 'Names, addresses, prices and dates you did not give are made up. Press Edit and double-click to type in yours.' + (/<form\b/.test(html) ? ' The form on it sends nothing yet.' : '');
   addVersion(html, label, p); it.version = p.versions.at(-1).id;
@@ -477,6 +477,9 @@ function made(job, html, label) {
 /** A change, made as small as it can be: one section, a new section, or the CSS. The whole page is written again only when that fails. */
 async function change(job, me, target) {
   const it = job.it, p = job.project, html = page(p), data = p.data, broken = !!compile(findScript(html)?.code || '', window.Babel).error;
+  // a chart's colour, size and kind are settings: set them, and the model is not needed
+  const plain = !me.web && hand.chartWish(me.text), at = plain && findScript(html), set = at && hand.setChart(at.code, window.Babel, plain, me.text, target?.s);
+  if (set) { it.kind = 'chart'; return made(job, html.slice(0, at.from) + set.code + html.slice(at.to), me.text); }
   const extra = await research(job, me), own = /photo|picture|image|logo/i.test(me.text) ? withOwn(p, NOTHING).text : '';
   const wish = [extra.text.replace('End the page with a small Sources list that links to the ones used.', 'Name the source under the text, with its link.'), own, full(me)].filter(Boolean).join('\n\n');
   let where = target?.name;
@@ -555,7 +558,7 @@ function reply(m) {
       m.think && h('details', { open: m.live && !!m.open }, h('summary', null, 'Its plan'), h('pre', null, m.think)),
       m.live && m.steps.length > 0 && h('ul', { class: 'steps' }, m.steps.filter((s, i, all) => i === all.length - 1 || !/Icon$/.test(s)).map(say).map((s, i, all) => h('li', { class: i === all.length - 1 ? 'now' : '' }, s))),
       !m.live && v >= 0 && m.version && h('div', { class: 'made' },
-        h('span', null, m.kind === 'part' ? `Changed “${say(m.steps[0])}”.` : m.kind === 'add' ? `Added “${say(m.steps[0])}”.` : m.kind === 'look' ? 'Changed the styles.' : m.kind === 'whole' ? 'Changed the page.' : `Made a page with ${m.steps.filter((s) => !/Icon$/.test(s)).length} parts.`),
+        h('span', null, m.kind === 'part' ? `Changed “${say(m.steps[0])}”.` : m.kind === 'add' ? `Added “${say(m.steps[0])}”.` : m.kind === 'chart' ? 'Changed the chart.' : m.kind === 'look' ? 'Changed the styles.' : m.kind === 'whole' ? 'Changed the page.' : `Made a page with ${m.steps.filter((s) => !/Icon$/.test(s)).length} parts.`),
         v !== S.project.current ? h('button', { onclick: () => goVersion(v) }, `Show version ${v + 1}`) : [h('span', { class: 'soft' }, `Version ${v + 1}`), v > 0 && m.kind !== 'new' && h('button', { title: `Back to version ${v}. This one is kept`, onclick: () => goVersion(v - 1) }, 'Undo this')]));
   }
   if (m.web) {
