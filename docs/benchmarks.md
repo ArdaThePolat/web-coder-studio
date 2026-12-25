@@ -124,3 +124,37 @@ put in without it, and a name that is nowhere on the page is mentioned.
 | `node tests/ui-test.mjs` | all passed. On the way: failures while the real model was using the machine, from fixed waits in the tests; they wait for what they need now |
 | `swiftc -typecheck`, macOS 13 target | clean |
 | PDF and PNG of two real pages, WebKit, with the page's new limits | right: 2 and 5 pages, charts drawn |
+
+# Editing on the page, 2026-12-25
+
+What other products do was read first: [Superdesign](https://superdesign.dev/docs/features/canvas/manual-edits)
+and [Frappe Builder](https://www.greptile.com/grepository/frappe/builder/docs/editor-canvas-interaction)
+(drag with a line where it lands, free moves only for what is placed freely, handles, words sized by
+their corner, double-click to type, Esc to cancel), [Lovable](https://docs.lovable.dev/features/preview-toolbar)
+and [Cursor](https://cursor.com/blog/browser-visual-editor) (point at an element and say what to change),
+[Claude](https://claude.com/changelog/edit-drafts-in-place) (a one-line bar at the marked passage that
+changes that spot only).
+
+**Dragging, on 120 pages the model wrote:** 713 random moves tried, 492 possible, none broke a page or
+lost a letter. The others are refused with a reason, mostly because the part uses something that only
+exists where it is, or was dropped into itself. Of 208 lists drawn from data, 205 can be reordered.
+
+**One part, one request,** Q8_0, on a real page of 1,400 lines; the source outside the part compared:
+
+| request | time | result |
+| --- | ---: | --- |
+| heading: "change the color of this to dark green" | 8 s | right |
+| button: "make this blue and the text shorter: Book now" | 10 s | first without a colour (`var(--blue)`, which the page does not have), right since such names are resolved |
+| one card of three: "give this one a light yellow background" | 7 s | first it coloured the picture inside the card; right since the rule is begun for the card itself |
+| button: "make the corners square and the background black" | 19 s | right |
+| heading: "do this like the big heading at the top: larger and with one word in the accent color" | 8 s | right |
+| footer: "make this darker and smaller" | 17 s | right |
+| card text: "write this in a friendlier way" | 6 s | first one fixed text for all three cards, then a numbered list; right since it is asked for as a text |
+| heading: "make this shorter" | 8 s | not shorter; checked since |
+| heading: "translate this to Turkish" | 5 s | wrong words: the model does not know Turkish. The reply says to have it checked |
+
+Nothing outside the chosen part changed in any of them.
+
+**Sliding while zoomed in:** at 181% the view could move 31 px of 780, because WebKit does not enlarge a
+scroll area when only a transform grows. The earlier check of this used a page and a scroll bar style
+that hid it. `tests/webkit/run.sh` now runs with both styles.

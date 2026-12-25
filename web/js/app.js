@@ -228,6 +228,8 @@ $('note').addEventListener('submit', (e) => {
   submit(text, { mode: 'build', target: { ...t, one: !!t.entry && $('note-one').firstElementChild.checked }, plot: null, stay: true });
 });
 $('note-text').addEventListener('input', growNote);
+// it goes where its part goes, also while the page is slid or zoomed
+$('pan').addEventListener('scroll', () => placeNote(), { passive: true }); new ResizeObserver(() => placeNote()).observe($('room'));
 $('note-text').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('note').requestSubmit(); } else if (e.key === 'Escape') { e.stopPropagation(); viewer.say('focus'); } });
 
 function editing(on) {
@@ -577,12 +579,19 @@ async function changeItem(job, me, target) {
   const jsx = target.jsx, line = jsx.split('\n')[0], first = jsx.includes('\n') ? line + '\n' : /^<[\w.]+/.exec(jsx)[0], request = { html, name: target.name, change: full(me), jsx, text: target.text, data: p.data };
   const named = one ? hand.addClass(jsx, Babel, { start: 0, name: cls }).code || jsx : jsx;
   const same = (t) => P.seen(t) === P.seen(jsx) && !/\balt\b|aria|label|title|accessib|screen reader/i.test(me.text);
-  // the text of one of several comes from the page's data: there it is changed, for this one
-  const drawn = target.entry?.n > 1 && target.words && /\{[^{}"'`]+\}/.test(jsx);
-  if (drawn && P.isWording(me.text)) {
-    const [text] = await steps(job, P.wording({ html, text: target.text, change: me.text }), 'The new text, in short: ', [{ open: 'New text: ', first: '', limit: 260, stop: ['\n', '<|im_end|>'] }], 0.5) || [], now = text?.trim().replace(/^["“'](.*)["”']$/, '$1');
-    const out = now && now !== target.text ? hand.setText(s.code, Babel, { start, was: target.text, now, nth: target.nth, of: target.entry.n }) : { error: 'x' };
-    if (!out.error) { it.note = 'Each of these has its own words, so only this one was changed.'; job.spot = { s: hand.find(out.code, Babel, { start, jsx }), nth: target.nth, component: target.name }; made(job, back(out.code), me.text, true); return true; }
+  // what a text says is asked for as a text, not as code: in the page's data it is changed there, for this one
+  const drawn = target.entry?.n > 1 && /\{[^{}"'`]+\}/.test(jsx), alone = /^<(\w+)[^<>]*>[^<]*<\/\1>$/.test(jsx.trim());
+  if (target.words && P.isWording(me.text) && (drawn || alone)) for (const temperature of [0.4, 0.7, 0.2]) {
+    const old = target.text, [text] = await steps(job, P.wording({ html, text: old, change: me.text }), `The text "${old.slice(0, 60)}" becomes one new text of about the same length. `, [{ open: 'New text: "', limit: 40 + Math.round(old.length / 1.5), stop: ['"', '\n'] }], temperature) || [], now = text?.trim();
+    if (!now || now === old || now.length > old.length * 2 + 40 || /^\d[.)]\s/.test(now) || (/\bshort/i.test(me.text) && now.length > old.length * 0.9)) continue;
+    const out = hand.setText(s.code, Babel, { start, was: old, now, nth: target.nth, of: target.entry?.n || 1 });
+    if (out.error) break;
+    if (drawn) it.note = 'Each of these has its own words, so only this one was changed.';
+    if (/translat/i.test(me.text)) it.note = [it.note, 'The model knows little besides English: have the words checked.'].filter(Boolean).join(' ');
+    job.spot = { s: start + (/^\s*/.exec(out.code.slice(start))[0].length), nth: target.nth || 0, component: target.name };
+    // words in a list above the part move it along
+    if (!out.code.startsWith(jsx.slice(0, 12), start)) job.spot.s = start + out.code.length - s.code.length;
+    made(job, back(out.code), me.text, true); return true;
   }
   for (const temperature of [0.2, 0.7]) {
     const got = one ? await steps(job, P.item({ ...request, jsx: named, looks: true }), 'Which properties of this element change, and what are their new values? ', [{ open: '```css\n', first: `.${cls} {\n  `, limit: 700 }], temperature)
@@ -650,6 +659,8 @@ async function change(job, me, target) {
         ([jsx]) => ({ open: `\n\`\`\`\n\n${same(jsx) ? 'The JSX stays the same. The change is made by these CSS rules, with their new values' : 'CSS rules that are new or have new values'} (rules that stay the same are left out):\n\`\`\`css\n`, limit: 1200 }),
       ], temperature);
       if (got) next = P.applyPart(html, where, same(got[0]) ? old : got[0], same(got[0]) ? got[1] : P.onlyNew(html, got[1], me.text));
+      // asked for other words, other sizes are no answer
+      if (next && P.isWording(me.text) && P.seen(component(next, where)?.code || '') === P.seen(old)) next = null;
       if (next && next !== html) break;
     }
   }
@@ -971,7 +982,9 @@ function closePops() { for (const [b, p] of Object.entries(pops)) { $(p).hidden 
 for (const [b, p] of Object.entries(pops)) $(b).addEventListener('click', () => { const open = $(p).hidden; closePops(); if (open) { if (p === 'projects') drawProjects(); if (p === 'colour-list') { drawColours(); const r = $(b).getBoundingClientRect(); $(p).style.left = r.left - $(b).closest('main').offsetLeft + 'px'; } $(p).hidden = false; $(b).setAttribute('aria-expanded', true); } });
 addEventListener('pointerdown', (e) => { if (!e.target.closest('.pop') && !Object.keys(pops).some((b) => $(b).contains(e.target))) closePops(); });
 addEventListener('blur', () => { if (document.activeElement?.tagName === 'IFRAME') closePops(); });
-addEventListener('keydown', (e) => { if (e.key === 'Escape') { closePops(); if (S.editing && !e.target.closest?.('#composer')) editing(false); }
+addEventListener('keydown', (e) => { // with a part chosen, letters go to its panel, also after a button was pressed
+  if (!$('note').hidden && e.key.length === 1 && e.key !== ' ' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.target.closest?.('input,textarea,select,dialog')) return $('note-text').focus();
+  if (e.key === 'Escape') { closePops(); if (S.editing && !e.target.closest?.('#composer')) editing(false); }
   else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !e.target.closest?.('input,textarea')) { e.preventDefault(); e.shiftKey ? redo() : undo(); } });
 
 $('composer').addEventListener('submit', (e) => { e.preventDefault(); working() && !$('ask').value.trim() ? S.job.stop.abort() : submit($('ask').value); });

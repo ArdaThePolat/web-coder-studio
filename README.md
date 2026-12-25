@@ -11,10 +11,11 @@ The model is [CCORE Web Coder 4B](https://huggingface.co/ccore/CCORE-Web-Coder-4
 [llama.cpp](https://github.com/ggml-org/llama.cpp).
 
 - **Watch it being built:** read the plan, then see each section appear as it is finished.
-- **Change it by hand:** double-click words to type over them; click a part to restyle, move, copy or
-  delete it. Instantly, without the model.
-- **Or say what to change:** click a part, ask, and only that part is written again. Requests queue
-  while the model is busy.
+- **Change it by hand:** double-click words to type over them, drag a part to another place, pull its
+  corner to size it. Instantly, without the model.
+- **Or say what to change, right there:** click a part and a small panel opens beside it. "Make this
+  blue", "write this in a friendlier way": that part changes, and nothing else on the page.
+- **Requests queue** while the model is busy.
 - **Make pages from data:** drop in a CSV or JSON file; the studio does the sums and draws the charts.
 - **Look things up, if you allow it:** facts from Wikipedia, photos from Wikimedia Commons, free.
 - **Take it with you:** a single HTML file that works offline, a PDF, or a picture.
@@ -63,8 +64,12 @@ what you ask meanwhile comes first.
 Press **Edit** (⇧⌘P). This part does not use the model, so it is immediate:
 
 - **double-click words** and type over them, also in lists and tables;
-- **click a part** to make its text larger, smaller, bold or another colour, to fill or align it;
-- **move, copy or delete** a part or a whole section; *Wider* chooses the part around it;
+- **drag a part** to another place: a line shows where it goes. Cards and other entries of a list change
+  places with each other. Hold ⌥ to move something freely, or nudge it with the arrow keys (⇧ for ten
+  pixels at a time); Esc puts it back;
+- **pull a handle** to make a box or picture larger or smaller. The corner of words changes their size;
+- **click a part** to make its text bold or another colour, to fill or align it, to copy or delete it;
+  *Wider* chooses the part around it;
 - **replace a picture** with one of your own;
 - **click a chart** to make it bars, a line, an area or a donut, taller or lower, in your colour.
 
@@ -73,8 +78,12 @@ Press **Edit** (⇧⌘P). This part does not use the model, so it is immediate:
 
 ### Asking for changes, one at a time
 
-- **Click a part in Edit, then say what should be different.** Only that section is written again:
-  10 to 40 seconds.
+- **Click a part in Edit and write into the panel beside it** (or just start typing): "change the colour
+  of this to dark green", "do this like the big heading at the top". 5 to 20 seconds. The model gets
+  that part and gives back that part, and the studio replaces nothing else, so the rest of the page
+  stays as it is, letter by letter. When a part is one of several alike, you choose between this one
+  and all of them. If the part alone is not enough, its section is changed, and the reply says so.
+- **Go on while it works:** choose the next part and ask about that too; it waits for its turn.
 - **Describe a change** without choosing a part. The studio works out which section it is about, or
   adds a new one, and lights up what changed. Only when nothing smaller will do is the whole page
   written again (one to two minutes).

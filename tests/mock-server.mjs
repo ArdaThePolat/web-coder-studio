@@ -34,7 +34,7 @@ const NOTES = `    function Figures() {
 /** What the model would write next, judged by how the prompt ends. */
 function answer(prompt, grammar) {
   const sys = /system\n([\s\S]*?)<\|im_end\|>/.exec(prompt)[1], said = prompt.slice(prompt.lastIndexOf('<|im_start|>user')), ends = (t) => prompt.endsWith(t);
-  if (ends('New text: ')) return 'A text of its own\n';
+  if (ends('New text: "')) return 'A text of its own"';
   // one chosen part: the same with other words, or another colour
   const part = /The element:\n```jsx\n([\s\S]*?)\n```/.exec(said)?.[1], ask = /\nChange: (.*?)(?:<\||\n|$)/.exec(said)?.[1] || '';
   if (part && /```jsx\n<[^`]*$/.test(prompt)) { const given = prompt.slice(prompt.lastIndexOf('```jsx\n') + 7), all = /whole section/.test(ask) ? 'nonsense <<' : /colou?r/.test(ask) ? part : part.replace(/>[^<{]+</, `>Asked: ${ask}<`); return all.startsWith(given) ? all.slice(given.length) : all; }
