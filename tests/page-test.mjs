@@ -183,6 +183,10 @@ test('what a change did is told truly', () => {
   assert.equal(web.subject('Make a one-page report on classes.csv. Include this chart: <DataChart type="line" data={DATA.classes} x="month" />'), '');
   const icon = '<style>\n    .a { color: red; }\n  </style><button><svg viewBox="0 0 9 9"></svg></button>', sized = page.sizeIcons(icon); assert.ok(sized.includes(':where(svg') && page.sizeIcons(sized) === sized); assert.equal(page.sizeIcons('<style></style><svg width="9"></svg>'), '<style></style><svg width="9"></svg>');
 });
+test('a photo described too closely is looked for in fewer words', () => {
+  const ask = 'add a short section about the history of yoga, with a photo';
+  assert.equal(web.simpler('A seated practice known as lotus yoga.', ask), 'yoga'); assert.equal(web.simpler('Hands resting on a mat', ask), 'yoga'); assert.equal(web.simpler('yoga', ask), ''); assert.equal(web.simpler('Loaves on a shelf', 'make a site for my bakery'), '');
+});
 test('links are read whole, and only from the internet', () => {
   assert.deepEqual(web.links('see https://en.wikipedia.org/wiki/Python_(programming_language), or (https://a.org/b).'), ['https://en.wikipedia.org/wiki/Python_(programming_language)', 'https://a.org/b']);
   for (const u of ['http://localhost/', 'http://localhost./', 'http://100.64.0.1/', 'http://printer.lan/', 'http://192.168.1.1/', 'file:///etc/hosts']) assert.ok(!web.isPublic(u), u);

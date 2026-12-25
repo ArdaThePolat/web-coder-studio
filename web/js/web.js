@@ -64,6 +64,15 @@ export async function photos(q, name = '', n = 3) {
     }));
 }
 
+const SMALL = /^(?:a|an|the|with|for|and|or|in|on|at|of|to|from|by|its|their|this|that|short|section|page|photos?|pictures?|images?|history|story|about|some|real)$/i;
+/** Fewer words for a photo that was described too closely to be found: those the request has too, or what the request is about. */
+export function simpler(q, request) {
+  const words = (t) => t.match(/[\p{L}\d-]+/gu) || [], asked = new Set(words(request).map((w) => w.toLowerCase()));
+  const same = words(q).filter((w) => !SMALL.test(w) && asked.has(w.toLowerCase()));
+  const about = /\b(?:about|of|on)\s+((?:[\p{L}\d-]+[ ]?){1,6})/iu.exec(request)?.[1] || '', short = (same.length ? same : words(about).filter((w) => !SMALL.test(w))).slice(0, 2).join(' ');
+  return short.toLowerCase() === q.toLowerCase() ? '' : short;
+}
+
 /** The name a request is about, from its capital letters: "Galata Tower". '' when it names nothing. */
 export function subject(request) {
   // names in code and of files are not what it is about
@@ -95,13 +104,13 @@ export function parsePlan(text) {
 }
 
 /** Fetch everything at once. One source that fails does not hold up the others. */
-export async function lookUp({ facts = [], photos: subjects = [], links: urls = [], name = '' }) {
+export async function lookUp({ facts = [], photos: subjects = [], links: urls = [], name = '', request = '' }) {
   const base = setting.get('searxng', ''), failed = [];
   const safe = (what, p) => p.catch((e) => { failed.push(`${what}: ${e.message || e}`); return []; });
   const [read, found, pictures] = await Promise.all([
     Promise.all(urls.map((u) => safe(u, native ? get(u).then((t) => { const r = readable(t); if (r.text.length < 80) throw new Error('no readable text'); return [{ title: r.title || u, url: u, text: r.text, given: true }]; }) : Promise.reject(new Error('reading links needs the Mac app'))))),
     Promise.all([...new Set([...(name ? [name] : []), ...facts.map((q) => (name && !plainly(q).includes(plainly(name)) ? `${name} ${q}` : q))])].slice(0, 3).map((q) => safe(q, base ? searxng(base, q) : wikipedia(q, name)))),
-    Promise.all(subjects.map((q) => safe('photos of ' + q, photos(q, name).then((r) => (r.length || !name ? r : photos(name, name, 9)))))),
+    Promise.all(subjects.map((q) => safe('photos of ' + q, photos(q, name).then((r) => (r.length ? r : name ? photos(name, name, 9) : simpler(q, request) ? photos(simpler(q, request)) : r))))),
   ]);
   const seen = new Set(), each = [];
   // one of every subject first, then the second of each

@@ -368,7 +368,7 @@ async function research(job, me) {
   const plan = web.parsePlan(out.text);
   if (me.mode === 'ask') plan.photos = [];
   it.looking = 'Looking up ' + ([...links.map((u) => new URL(u).host), ...plan.facts, ...plan.photos.map((x) => 'photos of ' + x)].join(', ') || 'nothing'); live();
-  const began = performance.now(), found = await web.lookUp({ ...plan, links, name: web.subject(me.text) || web.subject(p.messages[0]?.text || '') });
+  const began = performance.now(), found = await web.lookUp({ ...plan, links, name: web.subject(me.text) || web.subject(p.messages[0]?.text || ''), request: me.text });
   it.seconds += (performance.now() - began) / 1000; it.looking = '';
   it.web = { sources: found.sources.map(({ title, url }) => ({ title, url })), photos: found.photos.map(({ title, page }) => ({ title, url: page })), failed: found.failed };
   live();
@@ -382,7 +382,7 @@ async function research(job, me) {
 async function write(job, me) {
   const it = job.it; it.kind = 'new';
   if (working()) cover('writing');
-  const extra = withOwn(job.project, await research(job, me));
+  const extra = withOwn(job.project, await research(job, me)); job.known = extra.text;
   const charts = setting.get('charts', true), data = job.project.data;
   let prompt = `${turn(...P.brief({ text: [full(me), extra.text].filter(Boolean).join('\n\n'), data, style: opt.style, charts, compact: setting.get('compact', false) }))}<think>\n`;
   if (opt.thinking) {
@@ -466,7 +466,7 @@ function made(job, html, label) {
   // a slip of one character is put right here: the model would copy it
   const fixed = compile(findScript(html)?.code || '', window.Babel).error && repair(html, window.Babel);
   if (fixed) { html = fixed.html; if (fixed.clean) it.note = [it.note, 'A small slip in the code was put right.'].filter(Boolean).join(' '); }
-  const odd = P.strange(html, page(p), p.data, full(me || { text: '' }));
+  const odd = P.strange(html, page(p), p.data, full(me || { text: '' }) + ' ' + (job.known || ''));
   if (odd.length) it.note = [it.note, `Not in your data or its totals: ${odd.slice(0, 6).join(', ')}${odd.length > 6 ? ' and more' : ''}. Check ${odd.length > 1 ? 'them' : 'it'} before you share this.`].filter(Boolean).join(' ');
   if (Object.keys(p.data).length && !['new', 'chart'].includes(it.kind) && /chart|graph/i.test(me?.text || '') && P.isLooks(me.text)) it.note = [it.note, 'A chart’s kind, size and colour can be set exactly by hand: press Edit and click the chart.'].filter(Boolean).join(' ');
   if (it.kind === 'new' && !it.note) it.note = Object.keys(p.data).length ? 'The charts and totals come from your data. Read the sentences around them once: the model wrote those.'
@@ -481,6 +481,7 @@ async function change(job, me, target) {
   const plain = !me.web && hand.chartWish(me.text), at = plain && findScript(html), set = at && hand.setChart(at.code, window.Babel, plain, me.text, target?.s);
   if (set) { it.kind = 'chart'; return made(job, html.slice(0, at.from) + set.code + html.slice(at.to), me.text); }
   const extra = await research(job, me), own = /photo|picture|image|logo/i.test(me.text) ? withOwn(p, NOTHING).text : '';
+  job.known = extra.text;
   const wish = [extra.text.replace('End the page with a small Sources list that links to the ones used.', 'Name the source under the text, with its link.'), own, full(me)].filter(Boolean).join('\n\n');
   let where = target?.name;
   if (!where) {
@@ -537,7 +538,9 @@ async function answer(job, me) {
   const it = job.it, extra = await research(job, me);
   // whole questions with their answers: one that failed would swap who said what
   const past = job.project.messages.slice(0, -2).flatMap((m, i, all) => (m.role === 'it' && m.mode === 'ask' && m.text && !m.error ? [[all[i - 1].text, m.text]] : [])).slice(-3).flat();
-  const out = await call(job, turn(P.askSystem(page(job.project), job.project.data, me.text), ...past, [extra.text, me.text].filter(Boolean).join('\n\n')) + P.ANSWER, { limit: 500, temperature: 0.3, on: (t) => { it.text = t.trimStart().replace(/^\p{Ll}/u, (c) => c.toUpperCase()); } });
+  // now and then a word of another script slips in
+  const FAR = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+/g, own = FAR.test(me.text + page(job.project)), clean = (t) => (own ? t : t.replace(FAR, ''));
+  const out = await call(job, turn(P.askSystem(page(job.project), job.project.data, me.text), ...past, [extra.text, me.text].filter(Boolean).join('\n\n')) + P.ANSWER, { limit: 500, temperature: 0.3, on: (t) => { it.text = clean(t).trimStart().replace(/^\p{Ll}/u, (c) => c.toUpperCase()); } });
   // an answer that ran on ends at its last whole sentence
   if (out.finish === 'length') it.text = it.text.replace(/(?<=[.!?:)])[^.!?]*$/, '');
 }
