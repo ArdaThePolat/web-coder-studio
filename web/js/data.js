@@ -2,6 +2,16 @@
 // the model. The page gets every row as DATA.<name>; the prompt gets the shape, some rows and sums,
 // because a small model copies figures well but adds them up badly.
 
+/** Cells a table may have: a page carries its table with it. */
+const MOST = 300000;
+/** The text of a file: UTF-8, what Excel calls Unicode, or the older Windows code page of Turkish and western files. */
+export function decode(bytes) {
+  const b = new Uint8Array(bytes);
+  if (b[0] === 0xff && b[1] === 0xfe) return new TextDecoder('utf-16le').decode(b);
+  if (b[0] === 0xfe && b[1] === 0xff) return new TextDecoder('utf-16be').decode(b);
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(b); } catch { return new TextDecoder('windows-1254').decode(b); }
+}
+
 export function parseTable(text, file = 'data.csv') {
   text = text.replace(/^\uFEFF/, '');
   const name = slug(file.replace(/\.[^.]+$/, ''));
@@ -9,10 +19,13 @@ export function parseTable(text, file = 'data.csv') {
   if (/^\s*[[{]/.test(text) && !/\.(csv|tsv)$/i.test(file)) rows = fromJson(text);
   else rows = fromDelimited(text);
   if (!rows.length) throw new Error('No rows found in ' + file);
+  if (rows.length * Object.keys(rows[0]).length > MOST) throw new Error(`it has ${rows.length.toLocaleString('en-US')} rows of ${Object.keys(rows[0]).length} columns, more than a page can carry. Attach a smaller extract`);
   return { name, file, rows, columns: describe(rows) };
 }
 
-const slug = (s) => { const w = s.normalize('NFKD').replace(/[^\w]+/g, '_').replace(/^_+|_+$/g, '').toLowerCase().slice(0, 32); return /^[a-z]/.test(w) ? w : 'data' + (w ? '_' + w : ''); };
+/** Letters without their marks: Satış → Satis. */
+export const plainLetters = (s) => s.replace(/ı/g, 'i').replace(/ß/g, 'ss').replace(/[øØ]/g, 'o').replace(/[łŁ]/g, 'l').normalize('NFKD').replace(/\p{M}/gu, '');
+const slug = (s) => { const w = plainLetters(s).replace(/[^\w]+/g, '_').replace(/^_+|_+$/g, '').toLowerCase().slice(0, 32); return /^[a-z]/.test(w) ? w : 'data' + (w ? '_' + w : ''); };
 
 function fromJson(text) {
   let v = JSON.parse(text);
@@ -47,11 +60,14 @@ function fromDelimited(text) {
 function reader(cells, sep) {
   const filled = cells.filter((c) => c && !/^(n\/?a|null|-|–)$/i.test(c));
   const bare = filled.map((c) => c.replace(/^[($€£₺¥\s-]+|[)%€£₺¥\s]+$/g, ''));
-  const plain = bare.every((c) => /^(0|[1-9]\d*)?(\.\d+)?(e[+-]?\d+)?$/i.test(c) && c);
+  const day = asDate(filled); if (day) return (c) => (c ? day(c) : c);
+  const plain = bare.every((c) => /^(?=\.?\d)(0|[1-9]\d*)?(\.\d+)?(e[+-]?\d+)?$/i.test(c));
+  // 1.234 in a file with semicolons is one thousand two hundred and thirty-four
+  const dots = sep === ';' && bare.some((c) => c.includes('.')) && bare.every((c) => /^\d{1,3}(\.\d{3})+$/.test(c) || /^\d{1,3}$/.test(c));
   const commaGroups = bare.every((c) => /^\d{1,3}(,\d{3})*(\.\d+)?$/.test(c) || /^\d+(\.\d+)?$/.test(c)) && !bare.some((c) => /^0\d/.test(c));
   const commaDecimal = bare.every((c) => /^\d{1,3}(\.\d{3})*(,\d+)?$/.test(c) || /^\d+(,\d+)?$/.test(c)) && !bare.some((c) => /^0\d/.test(c));
   if (!filled.length || !(plain || commaGroups || commaDecimal)) return (c) => c;
-  const swap = !plain && commaDecimal && (sep === ';' || !commaGroups);
+  const swap = dots || !plain && commaDecimal && (sep === ';' || !commaGroups);
   return (c) => {
     if (!c || !/\d/.test(c)) return null;
     let t = c.replace(/[^\d.,eE+-]/g, '');
@@ -59,6 +75,16 @@ function reader(cells, sep) {
     const n = parseFloat(t);
     return Number.isFinite(n) ? (/^\(.*\)$/.test(c) ? -n : n) : null;
   };
+}
+
+/** 31.12.2025 and 12/31/2025 as 2025-12-31, when the column leaves no doubt which number is the month. */
+function asDate(cells) {
+  const m = cells.map((c) => /^(\d{1,2})([./-])(\d{1,2})\2(\d{4})$/.exec(c));
+  if (!m.length || m.some((x) => !x)) return null;
+  const first = Math.max(...m.map((x) => +x[1])), second = Math.max(...m.map((x) => +x[3]));
+  const dayFirst = first > 12 ? second <= 12 : second > 12 ? false : m[0][2] === '.' ? true : null;
+  if (dayFirst === null || Math.min(first, second) > 12) return null;
+  return (c) => { const x = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/.exec(c); if (!x) return c; const [d, mo] = dayFirst ? [x[1], x[2]] : [x[2], x[1]]; return `${x[3]}-${mo.padStart(2, '0')}-${d.padStart(2, '0')}`; };
 }
 
 export function describe(rows) {
@@ -107,6 +133,7 @@ const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 
 /** 2025-12 → December 2025: the model misreads month numbers. */
 const sayDate = (d) => { const m = /^(\d{4})-(\d{2})(?:-(\d{2}))?/.exec(d); return m && MONTHS[m[2] - 1] ? `${m[3] ? +m[3] + ' ' : ''}${MONTHS[m[2] - 1]} ${m[1]}` : d; };
 
+const YEAR = '\u0000year';
 /** What a table is mostly about: the column to add up, others like it, columns to average, the time and the groups. */
 export function shape(t) {
   // prices, rates, scores and codes are not things to add up
@@ -126,12 +153,15 @@ export function facts(t) {
   out.push(measures.length ? measures.map((k) => `Total ${k}: ${said(add(rows, k))}.`).join(' ') : `Rows: ${rows.length}.`);
   if (averages.length) out.push(averages.slice(0, 4).map((c) => `Average ${c.key}: ${fmt(c.mean)} (${fmt(c.min)} to ${fmt(c.max)}).`).join(' '));
   let years = [];
-  if (time) {
-    const steps = by(rows, time), when = [...steps.keys()].sort(), at = when.map((w) => [w, add(steps.get(w), measure)]), top = [...at].sort((a, b) => b[1] - a[1]);
+  // a row without a date counts in the totals, not in what happened when
+  const dated = time ? rows.filter((r) => /^\d{4}-\d{2}/.test(String(r[time] ?? ''))) : [], undated = rows.length - dated.length;
+  if (time && by(dated, time).size > 1) {
+    if (undated) out.push(`${undated} of ${rows.length} rows have no ${time}: they are in the totals only.`);
+    const steps = by(dated, time), when = [...steps.keys()].sort(), at = when.map((w) => [w, add(steps.get(w), measure)]), top = [...at].sort((a, b) => b[1] - a[1]);
     out.push(`${time} runs from ${sayDate(when[0])} to ${sayDate(when.at(-1))} (${when.length} different).`);
     out.push(`Latest: ${M} in ${sayDate(when.at(-1))} was ${said(at.at(-1)[1])}, ${change(at.at(-1)[1], at.at(-2)[1])} from ${sayDate(when.at(-2))} (${said(at.at(-2)[1])}).`);
     out.push(`Highest ${M}: ${sayDate(top[0][0])} with ${said(top[0][1])}. Lowest: ${sayDate(top.at(-1)[0])} with ${said(top.at(-1)[1])}.`);
-    const y = by(rows, time); const perYear = new Map(); for (const [w, l] of y) { const k = w.slice(0, 4); perYear.set(k, [...(perYear.get(k) || []), ...l]); }
+    const perYear = by(dated.map((r) => ({ ...r, [YEAR]: String(r[time]).slice(0, 4) })), YEAR);
     years = [...perYear.keys()].sort();
     if (years.length > 1) out.push('By year: ' + years.map((k, i) => `${k} ${said(add(perYear.get(k), measure))}${i ? ` (${change(add(perYear.get(k), measure), add(perYear.get(years[i - 1]), measure))})` : ''}`).join(', ') + '.');
   }
@@ -140,7 +170,7 @@ export function facts(t) {
     const parts = [...by(rows, g)].map(([k, l]) => ({ k, v: add(l, measure), l })).sort((a, b) => b.v - a.v);
     out.push(`${M} by ${g}: ` + parts.map(({ k, v, l }) => {
       let moved = '';
-      if (years.length > 1) { const [a, b] = years.slice(-2).map((yr) => add(l.filter((r) => String(r[time]).startsWith(yr)), measure)); moved = `, ${change(b, a)} from ${years.at(-2)} to ${years.at(-1)}`; }
+      if (years.length > 1) { const [a, b] = years.slice(-2).map((yr) => add(l.filter((r) => String(r[time] ?? '').startsWith(yr)), measure)); moved = `, ${change(b, a)} from ${years.at(-2)} to ${years.at(-1)}`; }
       return `${k} ${said(v)} (${all ? Math.round((v / all) * 100) : 0}% of the total${moved})`;
     }).join('; ') + '.');
   }

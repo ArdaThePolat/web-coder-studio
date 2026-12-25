@@ -9,15 +9,20 @@ const paint = (code) => {
   return out + esc(code.slice(last)) + '\n';
 };
 const area = $('code-text'), back = $('code-paint'), nums = $('code-lines');
-let timer, saved = '', on = () => {};
+let free = false, timer, saved = '', on = () => {};
 const draw = () => { back.innerHTML = paint(area.value); const n = area.value.split('\n').length; if (nums.dataset.n !== String(n)) { nums.dataset.n = n; nums.textContent = Array.from({ length: n }, (_, i) => i + 1).join('\n'); } sync(); };
 const sync = () => { back.style.transform = `translate(${-area.scrollLeft}px,${-area.scrollTop}px)`; nums.style.transform = `translateY(${-area.scrollTop}px)`; };
 area.addEventListener('scroll', sync);
 area.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(draw, area.value.length > 60000 ? 120 : 16); on(area.value !== saved); });
 area.addEventListener('keydown', (e) => {
-  if (e.key === 'Tab') { e.preventDefault(); document.execCommand('insertText', false, '  '); }
+  // Escape, then Tab, leaves the editor: Tab alone writes spaces
+  if (e.key === 'Escape') { free = true; return; }
+  if (e.key === 'Tab' && !free && !area.readOnly) { e.preventDefault(); document.execCommand('insertText', false, '  '); }
+  if (e.key !== 'Shift') free = false;
   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $('code-run').click(); }
 });
+/** While the model writes the page, its code is only shown. */
+export const lock = (yes) => { area.readOnly = yes; };
 export const changed = (f) => { on = f; };
 export const value = () => area.value;
 export const dirty = () => area.value !== saved;

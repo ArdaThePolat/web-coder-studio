@@ -174,7 +174,7 @@
   function DataTotal({ y, rows = [], time, prefix = '', suffix = '', label, className, style }) {
     const list = useRows(rows), add = (l) => (y ? l.reduce((a, r) => a + (num(r[y]) || 0), 0) : l.length);
     const show = (v) => prefix + Math.round(v).toLocaleString('en-US') + suffix;
-    const when = time ? [...new Set(rows.map((r) => String(r[time])))].sort().slice(-2) : [];
+    const when = time ? [...new Set(rows.map((r) => String(r[time] ?? '')).filter((w) => /^\d{4}/.test(w)))].sort().slice(-2) : [];
     const [before, now] = when.map((w) => add(list.filter((r) => String(r[time]) === w)));
     const percent = when.length === 2 && before ? Math.round(((now - before) / before) * 1000) / 10 : null;
     return h('div', { className, style },

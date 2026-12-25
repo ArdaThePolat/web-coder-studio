@@ -6,7 +6,8 @@
 // with the results in front of it: a 4B model is not reliable enough to drive a browser.
 import { native, ask, setting } from './store.js';
 
-const isPublic = (u) => { try { const { protocol, hostname: h } = new URL(u); return /^https?:$/.test(protocol) && h.includes('.') && !/^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.)|\.(local|internal|localhost)$/.test(h); } catch { return false; } };
+/** An address on the internet, not on this computer or the network around it. */
+export const isPublic = (u) => { try { const { protocol, hostname } = new URL(u), h = hostname.replace(/\.$/, ''); return /^https?:$/.test(protocol) && h.includes('.') && !/^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|0\.)|\.(local|internal|localhost|lan|home|corp|arpa)$/.test(h); } catch { return false; } };
 
 async function get(url) {
   if (native) { const r = await ask('fetch', { text: url }); if (r.status >= 400) throw new Error(`${new URL(url).host} answered ${r.status}`); return r.text; }
@@ -72,7 +73,7 @@ export function subject(request) {
 }
 const plainly = (t) => t.normalize('NFKD').replace(/\p{M}/gu, '').replace(/ı/g, 'i').toLowerCase();
 
-export const links = (text) => [...new Set((text.match(/https?:\/\/[^\s<>"')\]]+/g) || []).map((u) => u.replace(/[.,;:!?]+$/, '')))].filter(isPublic).slice(0, 3);
+export const links = (text) => [...new Set((text.match(/https?:\/\/(?:[^\s<>"'()\]]|\([^\s<>"'()]*\))+/g) || []).map((u) => u.replace(/[.,;:!?]+$/, '')))].filter(isPublic).slice(0, 3);
 
 /**
  * What to look up, as the model sees it. The grammar allows only the two kinds of line. For a new
@@ -142,7 +143,7 @@ export function placePhotos(html, pics = []) {
   if (!pics.length) return html;
   const used = new Set([...html.matchAll(/photo-(\d+)\.jpg/g)].map((m) => +m[1])), real = new Set(pics.map((p) => p.url)), given = new Map();
   for (const p of pics) if (html.includes(p.url)) used.add(pics.indexOf(p) + 1);
-  return html.replace(/(?:https?:\/\/[\w.-]+\/|\.?\/)?photo-(\d{1,2})\.jpg/g, (all, n) => pics[n - 1]?.url ?? pics[(n - 1) % pics.length].url)
+  return html.replace(/(?:https?:\/\/[\w.-]+\/)?(?<![\w.-])(?:\.{0,2}\/)?(?:[\w.-]+\/)*photo-(\d{1,2})\.jpg/g, (all, n) => pics[n - 1]?.url ?? pics[(n - 1) % pics.length].url)
     .replace(/https?:\/\/(?:images\.unsplash\.com|source\.unsplash\.com|plus\.unsplash\.com|picsum\.photos|images\.pexels\.com|upload\.wikimedia\.org|thumb\.wikimedia\.org|commons\.wikimedia\.org\/wiki\/Special:FilePath)\/[^\s"'`)<>]+/g, (url) => {
       if (real.has(url)) return url;
       if (!given.has(url)) { let n = pics.findIndex((_, i) => !used.has(i + 1)); if (n < 0) n = given.size % pics.length; used.add(n + 1); given.set(url, pics[n].url); }

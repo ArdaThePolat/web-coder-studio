@@ -56,6 +56,10 @@ final class PageExport: NSObject, WKNavigationDelegate {
     func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
         soon(1.5) { self.kind == "pdf" ? self.pdf() : self.png() }       // entrance animations and web fonts settle first
     }
+    /// The page is drawn where it was loaded: it may not go anywhere else.
+    func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        decisionHandler(["page.invalid", nil].contains(a.request.url?.host) ? .allow : .cancel)
+    }
     func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) { finish(e.localizedDescription) }
 
     // MARK: PDF

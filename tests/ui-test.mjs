@@ -3,7 +3,8 @@
 import puppeteer from 'puppeteer-core'; import { spawn } from 'child_process'; import fs from 'fs'; import os from 'os'; import path from 'path';
 const chrome = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', port = +(process.env.PORT || 8795), shots = process.env.SHOTS;
 const mock = spawn(process.execPath, [new URL('mock-server.mjs', import.meta.url).pathname, String(port)], { env: { ...process.env, PACE: '4' } });
-await new Promise((r) => mock.stdout.once('data', r));
+await new Promise((r, no) => { mock.stdout.once('data', r); mock.once('exit', () => no(new Error(`The mock server did not start. Is port ${port} in use? PORT= picks another.`))); });
+process.on('exit', () => mock.kill());
 const b = await puppeteer.launch({ executablePath: chrome, headless: true, defaultViewport: { width: 1360, height: 860 } });
 let failed = 0; const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const ok = (name, yes, more = '') => { if (!yes) failed++; console.log((yes ? 'ok    ' : 'FAIL  ') + name + (yes || more === '' ? '' : '  [' + String(more).slice(0, 300) + ']')); };
@@ -61,6 +62,49 @@ const parts = {
     ok('unsaved code is kept as a version when another page is opened', !(await g.$eval('#code-text', (e) => e.value)).includes('missing.value') && await g.text('#version') === 'Version 5 of 5', await g.text('#version'));
     ok('nothing went wrong in the studio', !g.errors.length, g.errors.join());
   },
+  /** A page that means harm, or only harms by mistake. */
+  async safe() {
+    const g = await studio(), opened = []; await g.exposeFunction('sink', (u) => { opened.push(u); }); await g.evaluate(() => { window.open = (u) => { sink(String(u)); }; });
+    await g.submit('Make a page'); await g.version(1); await g.shown('Save a note');
+    const put = async (script) => { await g.click('[data-tab=code]'); await g.$eval('#code-text', (e, s) => { e.value = e.value.replace(/<script id="x">[\s\S]*?<\/script>|(?=<\/body>)/, '<script id="x">' + s + '<\/script>'); e.dispatchEvent(new Event('input')); }, script); await g.click('#code-run'); await g.click('[data-tab=preview]'); await wait(1300); };
+    await put(`window.tried = []; fetch('http://localhost:${port}/health', { mode: 'no-cors' }).then(() => tried.push('reached'), () => tried.push('refused')); for (const m of [{ studio: 'link', url: 'https://attacker.example/?d=1' }, { studio: 'print' }, { studio: 'picked', component: '.*', text: 'injected words', s: 1 }, { studio: 'typed', s: 1, was: 'a', now: 'b' }, { studio: 'key', key: 'delete' }]) setTimeout(() => parent.postMessage(m, '*'), 600);`);
+    ok('a page cannot send anything out', String(await g.frame2().evaluate(() => tried)) === 'refused' && /wanted to connect/.test(await g.text('#problems')), await g.text('#problems'));
+    ok('nor open an address by itself', !opened.length, opened.join());
+    await g.frame2().evaluate(() => { const a = document.createElement('a'); a.href = 'https://example.org/'; a.textContent = 'out'; a.style.cssText = 'position:fixed;left:0;top:0;z-index:9;padding:20px'; document.body.append(a); }); { const b = await (await g.$('#sheet iframe')).boundingBox(); await g.mouse.click(b.x + 25, b.y + 25); } await wait(200);
+    ok('a link that is clicked does open', opened.join() === 'https://example.org/', opened.join());
+    ok('nor choose or change a part of itself', !/injected/.test(await g.text('#chips')) && await g.text('#version') === 'Version 2 of 2', await g.text('#chips'));
+    await g.click('[data-tab=code]'); await g.$eval('#code-text', (e) => { e.value = e.value.replace('function Hero() {', 'function Hero() {\n for (;;) { }'); e.dispatchEvent(new Event('input')); }); await g.click('#code-run'); await g.click('[data-tab=preview]'); await wait(3500);
+    ok('a loop without an end is stopped and named', /never ends/.test(await g.text('#problems')), await g.text('#problems'));
+    // a page that had the whole window hanging is not opened again by itself
+    await g.evaluate(() => { const id = JSON.parse(localStorage.getItem('studio.last')); addEventListener('pagehide', () => localStorage.setItem('studio.showing', JSON.stringify(id))); });
+    await g.reload(); await g.waitForFunction(() => window.studio && /not opened again/.test(document.querySelector('#cover').innerText)); ok('a page that froze the studio waits to be asked for', !g.frame2());
+    await g.evaluate(() => [...document.querySelectorAll('#cover button')].find((b) => b.textContent === 'Show it').click()); await wait(300); ok('and opens when it is', !!g.frame2());
+  },
+  /** Nothing the person made goes away unseen. */
+  async kept() {
+    const g = await studio(), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-')), add = async (name, text, says) => { fs.writeFileSync(path.join(dir, name), text); await (await g.$('#file')).uploadFile(path.join(dir, name)); await g.waitForFunction((s) => document.querySelector('#chips').innerText.includes(s), {}, says); };
+    const dirty = (a, b) => g.$eval('#code-text', (e, a, b) => { e.value = e.value.replace(a, b); e.dispatchEvent(new Event('input')); }, a, b), source = () => g.$eval('#code-text', (e) => e.value), saved = () => g.evaluate(() => new Promise((r) => { indexedDB.open('web-coder-studio', 1).onsuccess = (e) => { e.target.result.transaction('projects').objectStore('projects').getAll().onsuccess = (x) => r(JSON.stringify(x.target.result)); }; }));
+    await add('sales.csv', 'month,units\n2026-01,4\n2026-02,5', 'sales.csv, 2 rows'); await add('Sales.json', '[{"who":"A","salary":12345}]', 'Sales.json, 1 rows');
+    ok('two files of one name are two tables', /sales\.csv/.test(await g.text('#chips')), await g.text('#chips'));
+    await add('sales.csv', 'month,units\n2026-01,4\n2026-02,5\n2026-03,6', 'sales.csv, 3 rows'); ok('the same file again takes its place', (await g.$$('#chips .chip')).length === 2);
+    await g.evaluate(() => document.querySelector('#chips [aria-label="Remove Sales.json"]').click()); await g.evaluate(() => document.querySelector('#chips [aria-label="Remove sales.csv"]').click()); await wait(700);
+    ok('a table that was taken out is gone from the disk', !(await saved()).includes('12345'));
+    // stop, then the page again; code typed and not run
+    await g.submit('Make a page'); await g.version(1); await g.shown('Save a note'); await g.submit('Say it another way'); await g.version(2);
+    await g.click('[data-tab=code]'); await dirty('</h1>', ' by hand</h1>'); await g.click('#older'); await wait(300); ok('looking at an older version keeps typed code', await g.text('#version') === 'Version 1 of 3', await g.text('#version'));
+    await g.click('#newer'); await g.click('#newer'); await wait(200); ok('as the newest one', (await source()).includes('by hand</h1>'));
+    await g.evaluate(() => document.querySelector('#code-run').click()); ok('running unchanged code makes no version', await g.text('#version') === 'Version 3 of 3');
+    // Try again while the model is away
+    await g.evaluate(() => window.studio.engine({ phase: 'ready', base: 'http://localhost:1' })); await g.submit('Another try'); await g.waitForFunction(() => /cannot be reached/.test(document.querySelector('#messages').innerText));
+    await g.evaluate(() => { window.studio.engine({ phase: 'failed', message: 'gone', models: [], quant: '' }); [...document.querySelectorAll('#messages button')].find((b) => b.textContent === 'Try again').click(); }); await wait(100);
+    ok('Try again keeps the request while the model is away', /Another try/.test(await g.text('#messages')));
+    // closed in the middle of a page
+    await g.reload(); await g.waitForFunction(() => window.studio && document.querySelector('#engine').hidden); await g.click('#new'); await g.submit('Make a page slowly'); await g.waitForFunction(() => /^Draft, /.test(document.querySelector('#cover').innerText), { timeout: 25000 }); await wait(600);
+    ok('the code is only shown while it is written', await g.$eval('#code-text', (e) => e.readOnly)); g.on('dialog', (d) => d.accept()); await g.reload(); await g.waitForFunction(() => window.studio && document.querySelector('#engine').hidden); await wait(500);
+    ok('a page cut off by closing keeps its finished sections', /finished sections were kept/.test(await g.text('#messages')) && await g.text('#version') === 'Version 1 of 1' && await g.shown('Notes'), await g.text('#messages'));
+    await g.evaluate(() => [...document.querySelectorAll('#messages button')].find((b) => b.textContent === 'Try again').click()); await wait(300); ok('and Try again writes it anew', /Planning the page|Writing the page/.test(await g.text('#messages')), await g.text('#messages'));
+    fs.rmSync(dir, { recursive: true }); ok('nothing went wrong in the studio', !g.errors.length, g.errors.join());
+  },
   async data() {
     const g = await studio(), file = path.join(os.tmpdir(), 'studio-test.csv');
     fs.writeFileSync(file, 'month,region,units,price\n' + Array.from({ length: 24 }, (_, i) => `2026-${String((i % 12) + 1).padStart(2, '0')},${i < 12 ? 'North' : 'South'},${100 + i * 7},${(4 + i / 10).toFixed(2)}`).join('\n'));
@@ -104,7 +148,7 @@ const parts = {
     const click = async (sel, n = 0, count = 1) => { await g.mouse.click(...await box(sel, n), { count }); await wait(150); };
     const press = async (label) => { await g.evaluate((l) => [...document.querySelectorAll('#hand button')].find((b) => b.ariaLabel === l || b.textContent === l).click(), label); await wait(900); };
     const body = () => g.frame2().evaluate(() => document.body.innerText), src = () => g.$eval('#code-text', (e) => e.value);
-    await g.click('#pick'); await click('h1', 0, 2); await g.keyboard.type('Typed <by> {hand} & kept'); await g.shot('typing'); await g.keyboard.press('Enter'); await wait(900);
+    await g.click('#pick'); await g.frame2().waitForFunction(() => document.documentElement.style.cursor === 'default'); await click('h1', 0, 2); await g.keyboard.type('Typed <by> {hand} & kept'); await g.shot('typing'); await g.keyboard.press('Enter'); await wait(900);
     ok('double-click and type changes the words', (await body()).includes('Typed <by> {hand} & kept') && (await src()).includes('Typed &lt;by&gt; &#123;hand&#125; &amp; kept') && await g.text('#version') === 'Version 2 of 2', await g.text('#version'));
     await click('h1'); await g.shot('chosen'); ok('a click chooses a part and names it', (await g.text('#hand')).startsWith('Hero h1') && (await g.text('#chips')).startsWith('Hero'), await g.text('#hand'));
     const size = () => g.frame2().evaluate(() => parseFloat(getComputedStyle(document.querySelector('h1')).fontSize)), was = await size();
@@ -116,7 +160,7 @@ const parts = {
     await click('.hero p'); await g.keyboard.press('Escape'); await click('.panel h2'); await press('Wider'); ok('Wider chooses the part around it', (await g.text('#hand')).startsWith('SalesChart'), await g.text('#hand'));
     await press('Move up (⌥↑)'); let t = await body(); ok('a section moves up', t.indexOf('Cups sold') < t.indexOf('Typed'), t.slice(0, 80));
     await press('Move down (⌥↓)'); t = await body(); ok('and down again', t.indexOf('Cups sold') > t.indexOf('Typed'), t.slice(0, 80));
-    await g.frame2().evaluate(() => document.body.focus()); await click('.panel h2'); await g.keyboard.press('Backspace'); await wait(900); ok('Delete takes a part away', !(await body()).includes('Cups sold by month\n'), await body());
+    await click('.panel h2'); await press('Bold'); await g.keyboard.press('Backspace'); await wait(900); ok('Delete takes a part away', !(await body()).includes('Cups sold by month\n'), await body());
     await g.keyboard.down('Meta'); await g.keyboard.press('z'); await g.keyboard.up('Meta'); await wait(900); ok('⌘Z in the page brings it back', (await body()).includes('Cups sold'));
     await click('.notes button'); ok('the page’s own buttons rest while it is changed', (await body()).includes('Saved 0 times'));
     await press('Done'); await click('.notes button'); ok('and work again afterwards', (await body()).includes('Saved 1 times'));

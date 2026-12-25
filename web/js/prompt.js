@@ -5,7 +5,7 @@
 // follow: say in a few words what to change (a plan of limited length), then continue code whose
 // first line is already written. The functions here give each step's words; app.js runs them.
 import { findScript, component, components, titleOf, colourName, topIndent as top } from './page.js';
-import { tablePrompt, facts, shape } from './data.js';
+import { tablePrompt, facts, shape, plainLetters } from './data.js';
 import { photoPart } from './web.js';
 
 export const SYSTEM = `You design and build polished HTML experiences in React. Turn each brief into the format that best serves its audience and goal: a website or interface, a slide presentation, or an informational page. Follow the requested format when the brief specifies one.
@@ -31,26 +31,34 @@ export const CHARTS = `A React component for charts, DataChart, is already loade
 <DataChart type="bar" data={rows} x="month" y="sales" />
 type: bar, line, area, pie, donut, scatter or radar. data: an array of objects. x: the label key. y: a number key, or several as {["sales", "returns"]}. Optional: stacked, horizontal, height={320}, prefix="$", suffix="%", colors={["#0f766e", "#d97706"]}, agg="sum" or "mean" or "count" to combine rows that share the same x.`;
 
-const pascal = (k) => { const w = String(k).normalize('NFKD').replace(/[^\w ]|_/g, ' ').trim().split(/\s+/).map((x) => (x[0] || '').toUpperCase() + x.slice(1)).join(''); return /^[A-Z]/.test(w) ? w : 'Value' + w; };
+const pascal = (k) => { const w = plainLetters(String(k)).replace(/[^\w ]|_/g, ' ').trim().split(/\s+/).map((x) => (x[0] || '').toUpperCase() + x.slice(1)).join(''); return /^[A-Z]/.test(w) ? w : 'Value' + w; };
 /** The working parts for a table: charts, totals and filters as components without props, ready to place. */
-export function parts(t, many = false) {
-  const { measure, measures, time, groups } = shape(t), own = many ? pascal(t.name) : '', rows = many ? `${t.name}Rows` : 'rows', q = JSON.stringify;
+export function parts(t) {
+  // t.own: what tells this table's parts from another's, settled once when it is attached: name() below
+  const { measure, measures, time, groups } = shape(t), own = t.own ?? '', rows = `${t.name}Rows`, q = (v) => `{${JSON.stringify(v)}}`;
   const M = measure ? pascal(measure) : 'Rows', count = measure ? '' : ' agg="count"';
-  const chart = (key, type, what) => ({ name: `${own}${M}By${pascal(key)}`, what, jsx: `<DataChart type="${type}" data={useRows(${rows})} x=${q(key)} y=${q(measure || key)}${count} height={300} />` });
+  const chart = (key, type, what) => ({ columns: [key, measure].filter(Boolean), name: `${own}${M}By${pascal(key)}`, what, jsx: `<DataChart type="${type}" data={useRows(${rows})} x=${q(key)} y=${q(measure || key)}${count} height={300} />` });
   return [
-    ...(measures.length ? measures : [null]).slice(0, 3).map((k) => ({ name: `${own}Total${k ? pascal(k) : 'Rows'}`, what: `a figure with its label${time ? ' and how the latest ' + time + ' compares' : ''}`, jsx: `<DataTotal rows={${rows}}${k ? ` y=${q(k)}` : ''}${time ? ` time=${q(time)}` : ''} />` })),
+    ...(measures.length ? measures : [null]).slice(0, 3).map((k) => ({ columns: [k, time].filter(Boolean), name: `${own}Total${k ? pascal(k) : 'Rows'}`, what: `a figure with its label${time ? ' and how the latest ' + time + ' compares' : ''}`, jsx: `<DataTotal rows={${rows}}${k ? ` y=${q(k)}` : ''}${time ? ` time=${q(time)}` : ''} />` })),
     time && chart(time, 'line', `a line chart of ${measure || 'rows'} over time`), ...groups.map((g) => chart(g, 'bar', `a bar chart of ${measure || 'rows'} by ${g}`)),
-    ...groups.map((g) => ({ name: `${own}${pascal(g)}Filter`, what: `buttons that filter all charts and totals by ${g}`, jsx: `<DataFilter by=${q(g)} rows={${rows}} />` })),
-  ].filter(Boolean);
+    ...groups.map((g) => ({ columns: [g], name: `${own}${pascal(g)}Filter`, what: `buttons that filter all charts and totals by ${g}`, jsx: `<DataFilter by=${q(g)} rows={${rows}} />` })),
+  ].filter(Boolean).map((p, i, all) => {      // headings in other scripts can come down to the same name
+    const same = all.slice(0, i).filter((o) => o.name === p.name).length; return same ? { ...p, name: p.name + (same + 1) } : p;
+  });
+}
+/** Give every table its prefix: none for the first, its name for the others. A prefix never changes, so pages keep working. saved: from before prefixes were kept, when two tables both had one. */
+export function name(tables, saved) {
+  for (const t of tables) if (t.own === undefined) t.own = (saved && tables.length > 1) || tables.some((o) => o !== t && o.own === '') ? pascal(t.name) : '';
+  return tables;
 }
 /** The same parts as a script for the page: { names, code }. */
 export function partsOf(data, photos) {
-  const tables = Object.values(data), many = tables.length > 1, all = tables.flatMap((t) => parts(t, many));
-  const table = all.length ? `(() => {\n${tables.map((t) => `const ${many ? t.name + 'Rows' : 'rows'} = DATA.${t.name};`).join('\n')}\n${all.map((p) => `window.${p.name} = function ${p.name}() { return ${p.jsx}; };`).join('\n')}\n})();\n` : '';
+  const tables = name(Object.values(data)), all = tables.flatMap((t) => parts(t).map((p) => ({ ...p, table: t.name })));
+  const table = all.length ? `(() => {\n${tables.map((t) => `const ${t.name}Rows = DATA.${t.name} || [];`).join('\n')}\n${all.map((p) => `window.${p.name} = function ${p.name}() { return ${p.jsx}; };`).join('\n')}\n})();\n` : '';
   const names = all.map((p) => p.name), pics = photoPart(photos);
-  return { names, photo: pics, code: `${table}window.__parts = ${JSON.stringify([...names, 'Photo'])};` };
+  return { names, photo: pics, tables: tables.map((t) => ({ name: t.name, needs: Object.fromEntries(all.filter((p) => p.table === t.name).map((p) => [p.name, p.columns])) })), code: `${table}window.__parts = ${JSON.stringify([...names, 'Photo'])};` };
 }
-const given = (t, many) => `Findings from ${t.file}, already worked out. Use these figures exactly as they are, and no others. No currency is known, so write none unless the request names it:\n${facts(t).map((f) => '- ' + f).join('\n')}\n\nA script of the page has loaded these finished components. Place each one you need inside your own cards and sections, without props and without defining it:\n${parts(t, many).map((p) => `<${p.name} /> ${p.what}`).join('\n')}`;
+const given = (t) => `Findings from ${t.file}, already worked out. Use these figures exactly as they are, and no others. No currency is known, so write none unless the request names it:\n${facts(t).map((f) => '- ' + f).join('\n')}\n\nA script of the page has loaded these finished components. Place each one you need inside your own cards and sections, without props and without defining it:\n${parts(t).map((p) => `<${p.name} /> ${p.what}`).join('\n')}`;
 
 const COMPACT = 'Keep the page compact: at most five sections that fit about two screens, and short CSS (under 90 rules) with shared classes instead of a class for every element.';
 
@@ -58,13 +66,13 @@ const COMPACT = 'Keep the page compact: at most five sections that fit about two
 export function brief({ text, data = {}, style = '', charts = true, compact = false }) {
   const tables = Object.values(data);
   return [[SYSTEM, (charts && !tables.length) || text.includes('<DataChart') ? CHARTS : '', style && 'House style for every page:\n' + style].filter(Boolean).join('\n\n'),
-    [text, compact ? COMPACT : '', ...tables.map((t) => given(t, tables.length > 1))].filter(Boolean).join('\n\n')];
+    [text, compact ? COMPACT : '', ...name(tables).map(given)].filter(Boolean).join('\n\n')];
 }
 
 /** How the plan of a new page begins and ends when data is attached: left alone, the model makes up rows, adds them up in its head and draws its own charts. */
 export const lead = ({ data = {} }) => (Object.keys(data).length ? 'The figures are worked out already and the charts, totals and filters exist as components, so this page needs no calculations and no chart code. My work is the layout, the headline, the short texts around the figures, and the look. ' : '');
 export function decided({ data = {} }) {
-  const tables = Object.values(data), all = tables.flatMap((t) => parts(t, tables.length > 1));
+  const tables = Object.values(data), all = name(tables).flatMap(parts);
   return `\n\nDecided: I place ${all.map((p) => `<${p.name} />`).join(', ')} in my sections, define no chart, total or filter myself, and write figures only as they are given. Each section is its own component; App only puts them in order.`;
 }
 

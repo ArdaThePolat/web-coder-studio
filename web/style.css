@@ -199,3 +199,6 @@ body.drop::after { content: "Drop the file to attach its data"; position: fixed;
 body.dragging iframe { pointer-events: none; }
 @media (max-width: 1180px) { #reload, #preview-tools [data-width="768"] { display: none; } .plot { grid-template-columns: 1fr; } }
 @media (max-width: 760px) { body { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; } #split { display: none; } main { grid-row: 1; } main > header { overflow-x: auto; } }
+
+/* heard, not seen: what a screen reader is told when an answer is there */
+#said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

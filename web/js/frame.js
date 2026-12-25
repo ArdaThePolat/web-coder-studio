@@ -24,6 +24,7 @@
     const names = [...(e.error?.stack || '').matchAll(/^\s*(?:at (?:new )?)?([A-Z]\w+)(?: \(|@)/gm)].map((m) => m[1]);
     problem(e.message, names.find((n) => !/^(Array|Object|Map|Set|Function|Promise|String|Number|DataChart|Error|TypeError|ReferenceError|DraftPart)$/.test(n)));
   }, true);
+  addEventListener('securitypolicyviolation', (e) => { const to = String(e.blockedURI || ''); if (/^(connect|frame|child|worker|form)/.test(e.effectiveDirective) || (/^https?:/.test(to) && /^script/.test(e.effectiveDirective))) send('blocked', { url: to.slice(0, 200) }); });
   addEventListener('unhandledrejection', (e) => problem('Unhandled promise rejection: ' + str(e.reason)));
   for (const level of ['log', 'info', 'warn', 'error']) {
     const real = console[level].bind(console);

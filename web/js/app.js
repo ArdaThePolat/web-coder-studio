@@ -3,9 +3,9 @@ import { $, h, fill, toast, ago, clock } from './dom.js';
 import { engine, complete, turn, health } from './model.js';
 import * as store from './store.js';
 import { ask as tell, native, setting } from './store.js';
-import { extractHtml, titleOf, components, component, draft, compile, findScript, palette, recolour, repair, culprit, dropOwnParts } from './page.js';
+import { extractHtml, titleOf, components, component, draft, compile, findScript, palette, recolour, repair, culprit, dropOwnParts, rowsFor } from './page.js';
 import * as P from './prompt.js';
-import { parseTable, describe } from './data.js';
+import { parseTable, describe, decode } from './data.js';
 import * as web from './web.js';
 import * as viewer from './viewer.js';
 import * as code from './code.js';
@@ -25,16 +25,23 @@ const opt = { get temperature() { return setting.get('temperature', 0.7); }, get
 
 const saving = new Map();
 function save(now, p = S.project) {
-  if (!p.messages.length && !p.versions.length && !Object.keys(p.data).length) return;
+  const empty = !p.messages.length && !p.versions.length && !Object.keys(p.data).length && !p.photos?.length;
+  if (empty && !S.projects.includes(p)) return;
   p.updated = Date.now();
-  if (!S.projects.includes(p)) S.projects.unshift(p);
+  // what was taken out of a page that holds nothing else is not left behind on the disk
+  if (empty) S.projects = S.projects.filter((x) => x !== p); else if (!S.projects.includes(p)) S.projects.unshift(p);
   if (p === S.project) setting.set('last', p.id);
-  clearTimeout(saving.get(p.id)); saving.delete(p.id);
-  const write = () => { saving.delete(p.id); store.put(p).catch((e) => toast('This page could not be saved: ' + (e.message || e), true)); };
-  if (now) write(); else saving.set(p.id, setTimeout(write, 400));
+  clearTimeout(saving.get(p.id)?.[0]); saving.delete(p.id);
+  const write = () => { saving.delete(p.id); return (empty ? store.remove(p) : store.put(p)).catch((e) => toast('This page could not be saved: ' + (e.message || e), true)); };
+  if (now) return write();
+  saving.set(p.id, Object.assign([setTimeout(write, 400)], { write }));
 }
+/** Write what is still waiting to be written: the window is closing. */
+const flush = () => { setting.set('showing', ''); return Promise.all([...saving.values()].map((x) => { clearTimeout(x[0]); return x.write(); })); };
+/** Code typed in the Code tab and not run yet becomes a version, so that nothing replaces it unseen. */
+const settle = () => { if (code.dirty() && !working()) runCode(); };
 function openProject(p) {
-  if (code.dirty() && !working()) runCode();       // code typed in the Code tab is not lost
+  settle();
   editing(false); S.project = p; S.target = null; S.problems = []; S.broken = null;
   viewer.clear(); setting.set('last', p.id);
   setMode('build'); drawAll(); showPage(false);
@@ -56,7 +63,7 @@ function rename(to) {
 async function removeProject(p, button) {
   if (S.job?.project === p) return toast('Stop the page being written first.');
   if (button.textContent === '×') { button.textContent = 'Delete?'; setTimeout(() => { button.textContent = '×'; }, 2500); return; }
-  clearTimeout(saving.get(p.id)); S.queue = S.queue.filter((q) => q.project !== p);
+  clearTimeout(saving.get(p.id)?.[0]); saving.delete(p.id); S.queue = S.queue.filter((q) => q.project !== p);
   try { await store.remove(p); } catch (e) { return toast(String(e.message || e), true); }
   S.projects = S.projects.filter((x) => x !== p);
   if (p === S.project) openProject(blank());
@@ -65,6 +72,7 @@ async function removeProject(p, button) {
 
 // ---------------------------------------------------------------- the page
 
+let alive;
 function showPage(keep = true) {
   const html = page();
   S.problems = []; S.broken = null;
@@ -73,6 +81,9 @@ function showPage(keep = true) {
   $('export').disabled = !html;
   S.chosen = null; drawHand();
   if (!html) { viewer.clear(); if (!working()) cover('empty'); return; }
+  if (S.held) { viewer.clear(); return cover('held'); }
+  // a page can keep the whole window from answering. One that did is not opened by itself the next time
+  setting.set('showing', S.project.id); clearTimeout(alive); alive = setTimeout(() => setting.set('showing', ''), 4000);
   const out = viewer.show(html, S.project, { keep });
   if (out.error) { viewer.clear(); S.broken = out.error; cover('broken'); } else cover('');
 }
@@ -81,6 +92,7 @@ function cover(kind) {
   if (kind === 'empty') fill(c, h('div', null, h('p', null, 'The page appears here.')));
   else if (kind === 'writing') fill(c, h('div', null, h('div', { class: 'shimmer', 'aria-hidden': 'true' }, h('i'), h('i'), h('i'), h('i')), h('p', { id: 'cover-text' }, 'Planning the page'), h('p', { id: 'cover-time' })));
   else if (kind === 'draft') { c.className = 'over'; fill(c, h('span', { id: 'cover-text' }, 'Draft')); }
+  else if (kind === 'held') fill(c, h('div', null, h('p', null, 'The studio stopped while this page was open, so it was not opened again by itself.'), h('div', { class: 'made', style: 'justify-content:center' }, h('button', { onclick: () => { S.held = false; showPage(); } }, 'Show it'), h('button', { onclick: () => setTab('code') }, 'Look at its code'))));
   else if (kind === 'broken') {
     const { line, message } = S.broken, lines = page().split('\n'), from = Math.max(0, line - 4);
     fill(c, h('div', null, h('p', { class: 'oops' }, `The code has a mistake on line ${line}: ${message}`),
@@ -96,8 +108,10 @@ function addVersion(html, label, p = S.project) {
   if (!p.named) p.title = titleOf(html) || p.title;
 }
 function goVersion(i) {
-  if (working() || i < 0 || i >= S.project.versions.length) return;
-  S.project.current = i; S.target = null; save(); drawChips(); showPage(); drawMessages(false);
+  const to = S.project.versions[i];
+  if (working() || !to) return;
+  settle(); S.held = false;
+  S.project.current = S.project.versions.indexOf(to); S.target = null; save(); drawChips(); showPage(); drawMessages(false);
 }
 function drawVersions() {
   const { versions, current } = S.project;
@@ -123,7 +137,9 @@ viewer.listen((m) => {
   if (m.studio === 'error') problem(m.at ? `${m.message} (in ${m.at})` : m.message, true, m.at);
   else if (m.studio === 'missing' && m.what === 'img') problem(`An image did not load: ${m.url}`, false);
   else if (m.studio === 'missing' && m.what === 'script') problem(`A script did not load: ${m.url}`, true);
+  else if (m.studio === 'blocked') problem(`The page wanted to connect to ${/^https?:\/\/([^/]+)/.exec(m.url)?.[1] || 'another place'}. The viewer does not allow that; an exported page does.`, false);
   else if (m.studio === 'size' && m.over > 8) problem(`The page is ${m.over} px wider than this screen, so it scrolls sideways.`, false);
+  else if (['link', 'print'].includes(m.studio) && !((navigator.userActivation?.isActive ?? true) && document.activeElement?.tagName === 'IFRAME')) { /* only a click in the page may open something, not the page by itself */ }
   else if (m.studio === 'link') { toast('Opening ' + new URL(m.url).host); native ? tell('link', { text: m.url }) : window.open(m.url, '_blank', 'noopener'); }
   else if (m.studio === 'print') doExport('pdf');
   else if (m.studio === 'unpick') editing(false);
@@ -142,6 +158,7 @@ viewer.listen((m) => {
 
 function editing(on) {
   if (on && (!page() || S.broken || working())) return toast(working() ? 'Wait until the model has finished with this page.' : 'There is no finished page to change yet.');
+  if (on) settle();
   S.editing = on; S.chosen = null; if (!on) S.target = null;
   $('pick').setAttribute('aria-pressed', on); viewer.edit(on); drawHand(); drawChips();
   if (on) setTab('preview');
@@ -223,6 +240,7 @@ function fix() {
 
 /** The page's own palette, to change by hand: seen at once, kept as one version per sitting. */
 function drawColours() {
+  settle();
   const list = palette(page()), box = $('colour-list');
   if (!list.length) return fill(box, h('p', { class: 'soft', style: 'margin:8px 10px' }, page() ? 'This page does not name its colours. Describe the change instead.' : 'There is no page yet.'));
   const set = {};
@@ -236,15 +254,15 @@ function keepColours(set) {
 
 // ---------------------------------------------------------------- asking the model
 
+const ready = () => engine.phase === 'ready' || void toast(engine.phase === 'starting' ? 'The model is still loading.' : 'The model is not running yet.');
 /** Ask for something: now, or after what the model is doing. */
-function submit(text, { project = S.project, mode = S.mode, target = S.target, data } = {}) {
+function submit(text, { project = S.project, mode = S.mode, target = S.target, fresh = false } = {}) {
   text = text.trim();
-  if (!text) return;
-  if (engine.phase !== 'ready') return toast(engine.phase === 'starting' ? 'The model is still loading.' : 'The model is not running yet.');
-  if (project === S.project && code.dirty() && !working()) runCode();
-  const ask = { id: uid(), project, text, mode, target, web: setting.get('web', false) };
+  if (!text || !ready()) return;
+  if (project === S.project) settle();
+  const ask = { id: uid(), project, text, mode, target, fresh, web: setting.get('web', false) };
   if (!ask.web && web.links(text).length) toast('Turn on Web to let it read that link.');
-  if (project === S.project) { editing(false); S.target = null; $('ask').value = ''; grow(); drawChips(); }
+  if (project === S.project) { editing(false); S.target = null; if ($('ask').value.trim() === text) $('ask').value = ''; grow(); drawChips(); }
   if (S.job || S.queue.length) { S.queue.push(ask); save(false, project); drawQueue(); return S.job ? undefined : proceed(); }
   run(ask);
 }
@@ -254,8 +272,8 @@ function proceed() {
   const ask = !S.job && S.queue.shift(); drawQueue();
   if (ask) run(ask);
 }
-async function run({ project: p, text, mode, target, web: online }) {
-  if (p === S.project) { if (code.dirty()) runCode(); editing(false); }
+async function run({ project: p, text, mode, target, fresh, web: online }) {
+  if (p === S.project) { settle(); editing(false); }
   const me = { role: 'me', text, about: target?.name, mode, web: online };
   const it = { role: 'it', mode, steps: [], live: true };
   p.messages.push(me, it);
@@ -263,18 +281,18 @@ async function run({ project: p, text, mode, target, web: online }) {
   const job = S.job = { project: p, stop: new AbortController(), it, drafts: 0, shownAt: 0 };
   // a section that is gone by now is looked for again
   if (target && !component(page(p), target.name)) target = null;
-  if (working()) drawAll();
+  if (working()) { code.lock(true); drawAll(); }
   save(true, p); busy(true);
   try {
     if (mode === 'ask') await answer(job, me);
-    else if (!page(p)) await write(job, me);
+    else if (!page(p) || fresh) await write(job, me);
     else await change(job, me, target);
   } catch (e) { if (e instanceof Stopped) it.note = mode === 'ask' ? 'Stopped.' : 'Stopped. The page is as it was.'; else { it.error = e.message; console.error(e); } }
   const stopped = job.stop.signal.aborted;
-  it.live = false; it.looking = ''; S.job = null;
+  it.live = false; it.looking = ''; S.job = null; delete p.unfinished; S.held = false;
   save(true, p);
   const here = p === S.project;
-  if (here) { drawAll(); if (mode === 'build') { showPage(it.kind !== 'new'); if (it.version && ['part', 'add'].includes(it.kind)) viewer.flash(it.steps[0]); } } else toast(`${p.title || 'The page'} is ${it.error ? 'not finished: ' + it.error : 'ready'}`, !!it.error);
+  if (here) { code.lock(false); $('said').textContent = it.error || (mode === 'ask' ? 'Answered' : `Version ${p.current + 1} is ready`); drawAll(); if (mode === 'build') { showPage(it.kind !== 'new'); if (it.version && ['part', 'add'].includes(it.kind)) viewer.flash(it.steps[0]); } } else toast(`${p.title || 'The page'} is ${it.error ? 'not finished: ' + it.error : 'ready'}`, !!it.error);
   // after a stop or a failure the person decides whether the rest still makes sense
   if (stopped || it.error) S.paused = S.queue.length > 0; else if (S.queue.length) return proceed();
   busy(false); drawQueue();
@@ -414,6 +432,8 @@ function progress(job, text) {
   if (!d || d.done || d.sections.length <= job.drafts) return;
   job.names = names.length; job.draftAt = performance.now();
   job.draft = web.placePhotos(d.html, job.project.photos);
+  // kept as it grows: closing the window in the middle does not lose the finished sections
+  job.project.unfinished = job.draft; save(false, job.project);
   if (!working()) job.drafts = d.sections.length;
   else if (!viewer.show(job.draft, job.project, { quiet: true }).error) { if (!job.drafts) cover('draft'); job.drafts = d.sections.length; }
 }
@@ -430,10 +450,10 @@ function finish(job, text, label, how) {
 }
 function made(job, html, label) {
   const { it, project: p } = job;
-  html = web.placePhotos(dropOwnParts(html, [...P.partsOf(p.data).names, ...(p.photos?.length ? ['Photo'] : [])]), p.photos);
+  html = web.placePhotos(dropOwnParts(html, [...P.partsOf(p.data).names, ...(p.photos?.length ? ['Photo'] : [])], page(p)), p.photos);
   // a slip of one character is put right here: the model would copy it
   const fixed = compile(findScript(html)?.code || '', window.Babel).error && repair(html, window.Babel);
-  if (fixed) { html = fixed.html; it.note = [it.note, 'A small slip in the code was put right.'].filter(Boolean).join(' '); }
+  if (fixed) { html = fixed.html; if (fixed.clean) it.note = [it.note, 'A small slip in the code was put right.'].filter(Boolean).join(' '); }
   addVersion(html, label, p); it.version = p.versions.at(-1).id;
 }
 
@@ -495,8 +515,8 @@ async function change(job, me, target) {
 }
 async function answer(job, me) {
   const it = job.it, extra = await research(job, me);
-  const past = job.project.messages.slice(0, -2).filter((m) => m.mode === 'ask' && m.text).slice(-6).map((m) => m.text);
-  if (past.length % 2) past.shift();
+  // whole questions with their answers: one that failed would swap who said what
+  const past = job.project.messages.slice(0, -2).flatMap((m, i, all) => (m.role === 'it' && m.mode === 'ask' && m.text && !m.error ? [[all[i - 1].text, m.text]] : [])).slice(-3).flat();
   await call(job, turn(P.askSystem(page(job.project), job.project.data), ...past, [extra.text, me.text].filter(Boolean).join('\n\n')) + '<think>\n\n</think>\n\n', { limit: 1200, on: (t) => { it.text = t; } });
 }
 function busy(on) { drawSend(); drawVersions(); if (native) tell('busy', { on }); }
@@ -526,15 +546,16 @@ function reply(m) {
   } else if (m.looking && m.mode === 'ask') el.prepend(h('div', null, m.looking));
   if (m.note) el.append(h('p', { class: 'soft' }, m.note));
   if (m.error) el.append(h('p', { class: 'oops' }, m.error));
-  if (m.error && !m.live) el.append(h('div', { class: 'plain' }, h('button', { onclick: () => again(m) }, 'Try again')));
+  if ((m.error || m.cut) && !m.live) el.append(h('div', { class: 'plain' }, h('button', { onclick: () => again(m) }, 'Try again')));
   if (!m.live && !S.job && m === S.project.messages.at(-1) && m.version && !m.error) el.append(h('div', { class: 'ideas' }, ideas(page()).map((x) => h('button', { type: 'button', onclick: () => { setMode('build'); $('ask').value = x.ask; grow(); drawSend(); $('ask').focus(); } }, x.title))));
   if (m.tokens) el.append(h('div', { class: 'meta num' }, `${clock(m.seconds || 0)}, ${fmt(m.tokens)} tokens${m.speed ? `, ${fmt(m.speed)} a second` : ''}`));
   return el;
 }
 function again(m) {
+  if (!ready()) return;
   const list = S.project.messages, me = list[list.indexOf(m) - 1];
   list.splice(list.indexOf(m) - 1, 2);
-  drawMessages(false); submit(me.text, { mode: me.mode, target: me.about ? { name: me.about, tag: '', classes: [], text: '' } : null });
+  drawMessages(false); submit(me.text, { mode: me.mode, fresh: m.kind === 'new', target: me.about ? { name: me.about, tag: '', classes: [], text: '' } : null });
 }
 /** Paragraphs, lists, bold and code: all an answer needs. */
 function prose(text) {
@@ -577,7 +598,7 @@ function live() {
 function starter() {
   return h('div', { class: 'start' }, h('h1', null, 'Describe a page. The model on this computer writes it.'),
     h('p', null, 'Websites, slide decks and infographics work best. Say who it is for, what it must contain and what it should help them do. Write in English: the model was trained on English pages.'),
-    STARTERS.map((s) => h('button', { class: 'brief', onclick: () => { if (s.data) { S.project.data = { [s.data]: table(sampleData[s.data]()) }; drawChips(); drawData(); } $('ask').value = s.brief; grow(); $('ask').focus(); } }, h('b', null, s.title), h('span', null, s.brief))));
+    STARTERS.map((s) => h('button', { class: 'brief', onclick: () => { if (s.data) { S.project.data[s.data] ??= table(sampleData[s.data]()); drawChips(); drawData(); } $('ask').value = s.brief; grow(); $('ask').focus(); } }, h('b', null, s.title), h('span', null, s.brief))));
 }
 
 // ---------------------------------------------------------------- composer
@@ -597,9 +618,15 @@ function drawSend() {
 }
 function drawChips() {
   fill($('chips'), S.target && h('span', { class: 'chip target' }, h('span', null, S.target.name + (S.target.text ? `: ${S.target.text.slice(0, 34)}` : '')), h('button', { type: 'button', 'aria-label': 'Change the whole page instead', onclick: () => { S.target = null; if (S.editing) editing(true); drawChips(); } }, '×')),
-    Object.values(S.project.data).map((t) => h('span', { class: 'chip' }, h('span', null, `${t.file}, ${t.rows.length} rows`), h('button', { type: 'button', 'aria-label': 'Remove ' + t.file, onclick: () => { delete S.project.data[t.name]; save(); drawChips(); drawData(); } }, '×'))),
+    Object.values(S.project.data).map((t) => h('span', { class: 'chip' }, h('span', null, `${t.file}, ${t.rows.length} rows`), h('button', { type: 'button', 'aria-label': 'Remove ' + t.file, onclick: (e) => removeTable(t, e.currentTarget) }, '×'))),
     (S.project.photos || []).filter((x) => x.own).map((x) => h('span', { class: 'chip' }, h('img', { src: S.project.images[x.url], alt: '' }), h('span', null, x.title))));
   drawSend();
+}
+/** A table goes with its rows. When a version shows them, that is said first. */
+function removeTable(t, button) {
+  const p = S.project, parts = P.partsOf(p.data);
+  if (button.textContent === '×' && p.versions.some((v) => t.name in rowsFor(findScript(v.html)?.code || '', { [t.name]: [] }, parts))) { button.textContent = 'A page uses it. Remove?'; setTimeout(() => { button.textContent = '×'; }, 3500); return; }
+  delete p.data[t.name]; save(); drawChips(); drawData();
 }
 function grow() { const t = $('ask'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, innerHeight * 0.4) + 'px'; }
 async function attach(files) {
@@ -607,8 +634,11 @@ async function attach(files) {
     if (/^image\//.test(f.type)) { await addPicture(f); continue; }
     if (f.size > 8e6) { toast(`${f.name} is larger than 8 MB. Attach a smaller extract.`, true); continue; }
     try {
-      const t = parseTable(await f.text(), f.name);
-      S.project.data[t.name] = t; toast(`${f.name}: ${t.rows.length} rows, ${t.columns.length} columns`);
+      const t = parseTable(decode(await f.arrayBuffer()), f.name), all = S.project.data;
+      // the same file again is its newer version; another file of that name is another table
+      const same = Object.values(all).find((x) => x.file === t.file); let n = 1;
+      if (same) Object.assign(t, { name: same.name, own: same.own }); else { const name = t.name; while (all[t.name]) t.name = `${name}_${++n}`; }
+      all[t.name] = t; P.name(Object.values(all)); toast(`${f.name}: ${t.rows.length} rows, ${t.columns.length} columns${same ? ', in place of the earlier ones' : ''}`);
     } catch (e) { toast(`${f.name} could not be read: ${e.message}`, true); }
   }
   save(); drawChips(); drawData();
@@ -669,7 +699,7 @@ let root;
 code.changed((d) => { $('code-run').hidden = $('code-revert').hidden = !d; $('code-note').textContent = d ? 'Not in the preview yet' : page() ? '' : 'The source appears here when there is a page.'; });
 function runCode() {
   if (working()) return toast('Wait until the model has finished with this page.');
-  const html = code.value();
+  const html = code.value(); if (html === page()) return;
   addVersion(html, 'Edited by hand'); save(true); drawVersions(); showPage(); drawTitle(); drawMessages(false);
 }
 
@@ -685,7 +715,7 @@ async function doExport(kind) {
   if (kind === 'copy') return copy(src, 'Source copied');
   try {
     let text = src;
-    if (kind !== 'source') { const s = viewer.standalone(page(), S.project); if (s.error) return toast('Fix the mistake in the code first.', true); text = s.html; }
+    if (kind !== 'source') { const s = viewer.standalone(page(), S.project, { here: kind === 'pdf' || kind === 'png' }); if (s.error) return toast('Fix the mistake in the code first.', true); text = s.html; }
     if (kind === 'browser') return native ? await tell('browser', { text }) : void window.open(URL.createObjectURL(new Blob([text], { type: 'text/html' })));
     if (kind === 'standalone' || kind === 'source') {
       const name = fileName(kind === 'source' ? 'source.html' : 'html');
@@ -697,7 +727,7 @@ async function doExport(kind) {
     const saved = await tell(kind, { name: fileName(kind), text, width: 1440 }); if (saved) toast('Saved ' + saved);
   } catch (e) { toast(String(e.message || e), true); }
 }
-fill($('export-list'), [['standalone', 'Standalone page', 'One HTML file that works offline, except photos from the web'], ['source', 'Source HTML', 'As written, with React from a CDN'], native && ['pdf', 'PDF', 'Slides become one page each'], native && ['png', 'Picture', 'The whole page as a PNG, 1440 px wide'], ['browser', 'Open in browser', native ? 'In your default browser' : 'In a new tab; print there for a PDF'], ['copy', 'Copy the source', 'To paste into an editor']]
+fill($('export-list'), [['standalone', 'Standalone page', 'One HTML file that works offline, except photos from the web. It carries the rows its charts use'], ['source', 'Source HTML', 'As written, with React from a CDN'], native && ['pdf', 'PDF', 'Slides become one page each'], native && ['png', 'Picture', 'The whole page as a PNG, 1440 px wide'], ['browser', 'Open in browser', native ? 'In your default browser' : 'In a new tab; print there for a PDF'], ['copy', 'Copy the source', 'To paste into an editor']]
   .filter(Boolean).map(([k, t, s]) => h('button', { class: 'item', onclick: () => doExport(k) }, h('b', null, t), h('small', null, s))));
 
 // ---------------------------------------------------------------- the engine
@@ -788,7 +818,7 @@ $('newer').addEventListener('click', () => goVersion(S.project.current + 1));
 $('pick').addEventListener('click', () => editing(!S.editing));
 $('picture').addEventListener('change', async (e) => { const f = e.target.files[0], c = S.chosen; e.target.value = ''; const name = f && await addPicture(f, false); if (name && c) applyEdit((code) => hand.setAttribute(code, window.Babel, { start: c.s, name: 'src', value: name })); });
 $('zoom-in').addEventListener('click', viewer.zoomIn); $('zoom-out').addEventListener('click', viewer.zoomOut); $('zoom-now').addEventListener('click', viewer.zoomFit);
-$('reload').addEventListener('click', () => { if (!working()) redraw(); });
+$('reload').addEventListener('click', () => { if (!working()) { settle(); redraw(); } });
 $('present').addEventListener('click', viewer.present);
 $('code-run').addEventListener('click', () => { runCode(); if (!S.broken) toast('Running your changes'); });
 $('code-revert').addEventListener('click', () => code.set(page()));
@@ -811,7 +841,7 @@ $('split').addEventListener('keydown', (e) => { const d = { ArrowLeft: -20, Arro
 
 // what the app calls
 window.studio = {
-  engine: setEngine,
+  engine: setEngine, flush,
   pinch: (p) => { if (S.tab === 'preview') viewer.pinch(p); },
   menu: (id) => ({ new: () => openProject(blank()), attach: () => $('file').click(), settings, preview: () => setTab('preview'), code: () => setTab('code'), data: () => setTab('data'), reload: () => $('reload').click(), pick: () => { setTab('preview'); $('pick').click(); }, present: () => { setTab('preview'); viewer.present(); }, zoomIn: viewer.zoomIn, zoomOut: viewer.zoomOut, zoomFit: viewer.zoomFit, undo, redo })[id]?.() ?? (['standalone', 'source', 'pdf', 'png', 'browser'].includes(id) && doExport(id)),
 };
@@ -820,11 +850,21 @@ setChat(setting.get('chat', 400));
 S.project = blank();
 try { S.projects = await store.list(); } catch (e) { toast('Saved pages could not be read: ' + (e.message || e), true); }
 // a reply that was being written when the app closed is not coming any more
-for (const p of S.projects) for (const m of p.messages) if (m.live) { m.live = false; m.note = 'Interrupted.'; }
+for (const p of S.projects) {
+  P.name(Object.values(p.data), true);
+  for (const m of p.messages) if (m.live) {
+    Object.assign(m, { live: false, looking: '', cut: true, note: 'The studio was closed before this was done.' });
+    if (p.unfinished) { addVersion(p.unfinished, 'Unfinished page', p); m.version = p.versions.at(-1).id; m.note += ' The finished sections were kept.'; }
+    delete p.unfinished;
+  }
+}
 S.project = S.projects.find((p) => p.id === setting.get('last')) || S.projects[0] || S.project;
 if (native) { viewer.runsInApp(); setEngine(await tell('engine')); } else {
   const check = async () => { const s = await health(); if (s !== engine.phase) { engine.phase = s; drawEngine(); } setTimeout(check, s === 'ready' ? 15000 : 1500); };
   check();
 }
+S.held = setting.get('showing', '') === S.project.id;
 drawAll(); showPage(false); setMode('build'); drawEngine();
+addEventListener('pagehide', flush);
+if (!native) addEventListener('beforeunload', (e) => { if (S.job) e.preventDefault(); });
 $('ask').focus();

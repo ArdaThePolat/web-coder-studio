@@ -11,4 +11,4 @@ MODEL="${MODEL:-$HOME/.cache/web-coder-studio/models/ccore-web-coder-$QUANT.gguf
 FLAGS=(); while read -r line; do [[ -z "$line" || "$line" == \#* || "$line" == --no-ui ]] || FLAGS+=($line); done < "$ROOT/app/server-flags.txt"
 echo "Open http://localhost:$PORT once the model has loaded"
 # only pages from this same address may talk to the model
-exec llama-server -m "$MODEL" --alias web-coder-studio --host 127.0.0.1 --port "$PORT" --path "$ROOT/web" --cors-origins localhost "${FLAGS[@]}"
+exec llama-server -m "$MODEL" --alias web-coder-studio --host 127.0.0.1 --port "$PORT" --path "$ROOT/web" --cors-origins localhost --no-slots "${FLAGS[@]}"

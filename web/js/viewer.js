@@ -1,6 +1,6 @@
 // The page on the right: a sandboxed frame, swapped only when the next one has loaded.
 import { $, h } from './dom.js';
-import { build, source } from './page.js';
+import { build, source, guard, POLICY } from './page.js';
 import { partsOf } from './prompt.js';
 import { marks } from './edit.js';
 
@@ -22,8 +22,8 @@ const embed = (html, { images = {} }) => Object.entries(images).reduce((t, [name
 
 /** Show a page. Returns { error } when it does not compile. quiet: a draft, whose errors are not news. */
 export function show(html, project, { quiet = false, keep = true } = {}) {
-  const head = `<script>${inApp ? 'window.__studioApp=1;' : ''}${reporter.replace(/<\/script/gi, '<\\/script')}</script>`;
-  const out = build(html, { ...supplies(project), lib, head, plugins: quiet ? [] : [marks] });
+  const head = `${POLICY}<script>${inApp ? 'window.__studioApp=1;' : ''}${reporter.replace(/<\/script/gi, '<\\/script')}</script>`;
+  const out = build(html, { ...supplies(project), lib, head, plugins: quiet ? [guard] : [marks, guard] });
   if (out.error) return out;
   out.html = embed(out.html, project);
   if (loading) drop(loading);
@@ -39,12 +39,12 @@ export function show(html, project, { quiet = false, keep = true } = {}) {
 }
 function drop(f) { f.el.remove(); URL.revokeObjectURL(f.url); }
 function swap() {
-  const old = shown; shown = loading; loading = null;
+  const old = shown, had = old && document.activeElement === old.el; shown = loading; loading = null;
   shown.el.classList.remove('next');
   shown.el.contentWindow?.postMessage({ studio: 'scroll', y: shown.y }, '*');
   if (old) drop(old);
   fit();
-  if (hands.on) edit(true);
+  if (hands.on) { edit(true); if (had) shown.el.focus(); }       // the keys keep working on the chosen part
   if (hands.flash) { tell({ studio: 'flash', name: hands.flash }); hands.flash = ''; }
 }
 // changing by hand: whether it is on, and which part is chosen, for the next page too
@@ -70,7 +70,7 @@ addEventListener('message', (e) => {
 });
 
 /** One file that works offline: React and the compiled page, no Babel. */
-export const standalone = (html, project) => { const out = build(html, { ...supplies(project), lib }); return out.error ? out : { html: embed(out.html, project) }; };
+export const standalone = (html, project, { here = false } = {}) => { const out = build(html, { ...supplies(project), lib, ...(here ? { head: POLICY, plugins: [guard] } : {}) }); return out.error ? out : { html: embed(out.html, project) }; };
 /** The page as written, with what it needs written into it. */
 export const plain = (html, project) => embed(source(html, supplies(project)), project);
 

@@ -1,6 +1,6 @@
 // Tests of the parts that need no browser: reading replies, compiling, drafts, edits, tables.
 import fs from 'fs'; import assert from 'assert/strict'; import { test } from 'node:test';
-import * as page from '../web/js/page.js'; import * as prompt from '../web/js/prompt.js'; import * as web from '../web/js/web.js'; import * as hand from '../web/js/edit.js'; import { parseTable, tablePrompt, facts } from '../web/js/data.js';
+import * as page from '../web/js/page.js'; import * as prompt from '../web/js/prompt.js'; import * as web from '../web/js/web.js'; import * as hand from '../web/js/edit.js'; import { decode, parseTable, tablePrompt, facts } from '../web/js/data.js';
 const Babel = {}; new Function('exports', 'module', fs.readFileSync(new URL('../web/vendor/babel.min.js', import.meta.url), 'utf8'))(Babel, {});
 const html = fs.readFileSync(new URL('fixture.html', import.meta.url), 'utf8').trim();
 const lib = (n) => `<!--lib ${n}-->`;
@@ -103,8 +103,10 @@ test('with data, the figures are worked out and the parts supplied', () => {
   const user = prompt.brief({ text: 'x', data })[1], start = prompt.scriptStart(data), parts = prompt.partsOf(data);
   for (const name of ['TotalUnits', 'UnitsByMonth', 'UnitsByRegion', 'RegionFilter']) assert.ok([user, start, prompt.decided({ data })].every((x) => x.includes(`<${name} />`)) && parts.names.includes(name), name);
   assert.ok(!/\bDATA\b|\brows\b/.test(start), 'the model sees no rows'); assert.ok(!page.compile(parts.code, Babel).error); assert.equal(prompt.lead({ data: {} }), '');
-  const two = prompt.partsOf({ sales: t, stock: { ...t, name: 'stock' } });
-  assert.ok(two.names.includes('SalesTotalUnits') && two.names.includes('StockTotalUnits') && !page.compile(two.code, Babel).error);
+  // a second table does not rename the parts of the first: pages already use them
+  const bare = ({ own, ...x }) => x, two = prompt.partsOf({ sales: t, stock: { ...bare(t), name: 'stock' } });
+  assert.ok(two.names.includes('TotalUnits') && two.names.includes('StockTotalUnits') && !page.compile(two.code, Babel).error);
+  assert.deepEqual(prompt.name([bare(t), { ...bare(t), name: 'stock' }], true).map((x) => x.own), ['Sales', 'Stock'], 'pages saved with two tables keep both names');
   // the parts come along only when the page places one, in the preview and in the source
   const rows = { sales: t.rows }, uses = html.replace('<Hero />', '<Hero />\n          <UnitsByRegion />');
   for (const make of [(h) => page.build(h, { Babel, lib, charts: 'CHARTS', data: rows, parts }).html, (h) => page.source(h, { Babel, charts: 'CHARTS', data: rows, parts })]) {
@@ -112,6 +114,44 @@ test('with data, the figures are worked out and the parts supplied', () => {
   }
   const own = html.replace('    function Hero()', '    function RegionFilter() {\n      return null;\n    }\n\n    const DATA = {\n      sales: []\n    };\n\n    function Hero()');
   assert.equal(page.dropOwnParts(own, parts.names), html);
+});
+test('figures are read as they are meant', () => {
+  const col = (text, file = 'x.csv') => parseTable(text, file).rows.map((r) => Object.values(r)[0]);
+  assert.deepEqual(col('code,n\nE5,1\nE10,2'), ['E5', 'E10'], 'codes are not exponents');
+  assert.deepEqual(col('ciro;ay\n1.234;Ocak\n2.500;Mart'), [1234, 2500]); assert.deepEqual(col('ciro;ay\n1,5;Ocak\n2;Mart'), [1.5, 2]); assert.deepEqual(col('v,n\n1.234,a\n2.5,b'), [1.234, 2.5]);
+  assert.deepEqual(col('day,n\n31.12.2025,1\n01.02.2026,2'), ['2025-12-31', '2026-02-01']); assert.deepEqual(col('day,n\n12/31/2025,1\n01/02/2026,2'), ['2025-12-31', '2026-01-02']);
+  assert.deepEqual(col('day,n\n03/04/2025,1\n01/02/2026,2'), ['03/04/2025', '01/02/2026'], 'day or month: nobody can tell, so it stays');
+  const f = facts(parseTable('month,units\n2026-01,5\n,100\n2026-02,7', 'x.csv')).join(' ');
+  assert.ok(f.includes('1 of 3 rows have no month') && f.includes('Highest units: February 2026 with 7') && f.includes('Total units: 112.'), f);
+  const turkish = new Uint8Array([...'ay,sat'].map((c) => c.charCodeAt(0)).concat([0xfd, 0xfe, 10, 0x4f, 44, 49]));
+  assert.equal(decode(turkish), 'ay,satış\nO,1'); assert.equal(decode(new TextEncoder().encode('ay,satış')), 'ay,satış'); assert.equal(decode(new Uint8Array([0xff, 0xfe, 97, 0, 98, 0])), 'ab');
+  assert.deepEqual(prompt.partsOf({ a: parseTable('Ay,Satış,Ürün\n2026-01,5,Çay\n2026-02,6,Kahve', 'a.csv') }).names, ['TotalSatis', 'SatisByAy', 'SatisByUrun', 'UrunFilter']);
+  const same = prompt.partsOf({ a: parseTable('月,売上,地域\n2026-01,5,東\n2026-02,6,西', 'a.csv') }); assert.equal(new Set(same.names).size, same.names.length); assert.ok(!page.compile(same.code, Babel).error);
+  const quoted = prompt.partsOf({ a: parseTable('month,"12"" pipes"\n2026-01,5\n2026-02,6', 'a.csv') }); assert.ok(!page.compile(quoted.code, Babel).error, 'a heading with a quotation mark');
+  const start = performance.now(); facts(parseTable('time,units\n' + Array.from({ length: 100000 }, (_, i) => `${new Date(1.7e12 + i * 6e4).toISOString()},${i % 9}`).join('\n'), 'x.csv')); assert.ok(performance.now() - start < 5000, 'a long table is read in time');
+  assert.throws(() => parseTable('a,b,c,d\n' + '1,2,3,4\n'.repeat(80000), 'x.csv'), /more than a page can carry/);
+});
+test('a page carries only the data it shows, and keeps what is its own', () => {
+  const t = parseTable('month,units,note\n2026-01,4,private\n2026-02,5,also private', 'sales.csv'), pay = parseTable('who,salary\nA,12345\nB,2', 'pay.csv');
+  const parts = prompt.partsOf({ sales: t, pay }), data = { sales: t.rows, pay: pay.rows }, uses = html.replace('<Hero />', '<Hero /><TotalUnits />');
+  for (const out of [page.build(uses, { Babel, lib, charts: '', data, parts }).html, page.source(uses, { Babel, charts: '', data, parts })]) assert.ok(/window\.DATA = /.test(out) && !out.includes('12345') && !out.includes('private'));
+  assert.deepEqual(Object.keys(page.rowsFor('<DataChart data={DATA.pay} />', data, parts)), ['pay']); assert.equal(page.rowsFor('Object.keys(DATA)', data, parts).pay.length, 2);
+  // a page's own list called DATA is not the studio's
+  const own = html.replace('    function Hero()', '    const DATA = [1, 2];\n\n    function Hero()'); assert.equal(page.dropOwnParts(own, parts.names, own), own);
+  // Chart.js used directly gets the library back that replaces its script tag
+  const direct = html.replace('</head>', '<script src="https://cdn.jsdelivr.net/npm/chart.js"></script></head>').replace('function Hero() {', 'function Hero() { React.useEffect(() => { new Chart(null, {}); }, []);');
+  assert.ok(page.build(direct, { Babel, lib: (n) => `<script>LIB ${n}</script>` }).html.includes('LIB chart'));
+});
+test('a loop without an end is stopped', () => {
+  const run = (code) => { const c = page.compile(code, Babel, [page.guard]); assert.ok(!c.error); return new Function(c.js + '; return typeof out === "undefined" ? null : out')(); };
+  for (const bad of ['for (;;);', 'while (true) { }', 'do { var a = 1; } while (a);']) assert.throws(() => run(bad), /never ends/);
+  assert.equal(run('var out = 0; a: for (let i = 0; i < 5; i++) for (const x of [1, 2, 3]) { if (x === 2) continue a; out += x; }'), 5);
+  assert.deepEqual(run('var f = []; for (let i = 0; i < 3; i++) f.push(() => i); var out = f.map((g) => g());'), [0, 1, 2]);
+});
+test('links are read whole, and only from the internet', () => {
+  assert.deepEqual(web.links('see https://en.wikipedia.org/wiki/Python_(programming_language), or (https://a.org/b).'), ['https://en.wikipedia.org/wiki/Python_(programming_language)', 'https://a.org/b']);
+  for (const u of ['http://localhost/', 'http://localhost./', 'http://100.64.0.1/', 'http://printer.lan/', 'http://192.168.1.1/', 'file:///etc/hosts']) assert.ok(!web.isPublic(u), u);
+  assert.equal(web.placePhotos('<img src="images/photo-1.jpg">', [{ url: 'https://thumb.wikimedia.org/a.jpg' }]), '<img src="https://thumb.wikimedia.org/a.jpg">');
 });
 test('prices are averaged, not added up', () => {
   const t = parseTable('day,units,price\n2026-01-01,2,10\n2026-01-02,4,20', 'x.csv'), f = facts(t).join(' ');

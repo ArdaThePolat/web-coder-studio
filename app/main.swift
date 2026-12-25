@@ -28,11 +28,20 @@ final class WebFiles: NSObject, WKURLSchemeHandler {
     func webView(_ w: WKWebView, stop t: WKURLSchemeTask) {}
 }
 
+/// A page read for the Web switch may move to another address on the internet, not to one on this network.
+final class Redirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ s: URLSession, task: URLSessionTask, willPerformHTTPRedirection r: HTTPURLResponse, newRequest q: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        let h = (q.url?.host ?? "").lowercased()
+        let near = !h.contains(".") || h.contains(":") || h.range(of: #"^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|0\.)|\.(local|internal|localhost|lan|home|corp|arpa)\.?$|^localhost\.$"#, options: .regularExpression) != nil
+        completionHandler(near && h != task.originalRequest?.url?.host ? nil : q)
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithReply, WKUIDelegate, WKNavigationDelegate, NSWindowDelegate {
     let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent(appName)
     lazy var projects = support.appendingPathComponent("projects")
     lazy var engine = Engine(support: support)
-    var window: NSWindow!, web: WKWebView!, activity: NSObjectProtocol?, pinches: Any?
+    var window: NSWindow!, web: WKWebView!, activity: NSObjectProtocol?, pinches: Any?, ended: DispatchSourceSignal?
 
     func applicationDidFinishLaunching(_ n: Notification) {
         try? FileManager.default.createDirectory(at: projects, withIntermediateDirectories: true)
@@ -54,9 +63,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         web.load(URLRequest(url: URL(string: "studio://app/index.html")!))
         window.makeKeyAndOrderFront(nil)
         engine.start()
+        // asked to stop from outside: end as usual, or the model server would stay behind
+        signal(SIGTERM, SIG_IGN)
+        ended = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        ended?.setEventHandler { [weak self] in self?.told = true; NSApp.terminate(nil) }
+        ended?.resume()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ a: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ n: Notification) { engine.quit() }
+    var told = false
+    /// Closing in the middle of a page is asked about; what the interface has not saved yet is saved first.
+    func applicationShouldTerminate(_ a: NSApplication) -> NSApplication.TerminateReply {
+        if activity != nil && !told {
+            window.makeKeyAndOrderFront(nil)
+            let q = NSAlert(); q.messageText = "The model is still writing."
+            q.informativeText = "If you quit now, finished sections of a new page are kept, and requests that wait are lost."
+            q.addButton(withTitle: "Keep Writing"); q.addButton(withTitle: "Quit")
+            if q.runModal() == .alertFirstButtonReturn { return .terminateCancel }
+        }
+        var done = false
+        let quit = { if !done { done = true; a.reply(toApplicationShouldTerminate: true) } }
+        web.callAsyncJavaScript("await window.studio?.flush()", arguments: [:], in: nil, in: .page) { _ in quit() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: quit)       // a page that hangs must not keep the app open
+        return .terminateLater
+    }
+    func windowShouldClose(_ w: NSWindow) -> Bool { NSApp.terminate(nil); return false }
 
     /// window.studio.<name>(value) in the page
     func call(_ name: String, _ value: Any) {
@@ -106,7 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let c = URLSessionConfiguration.ephemeral
         c.httpCookieStorage = nil; c.urlCache = nil; c.timeoutIntervalForRequest = 12; c.timeoutIntervalForResource = 20
         c.httpAdditionalHeaders = ["User-Agent": "WebCoderStudio/0.1 (desktop app; reads pages its user asks for)", "Accept-Language": "en"]
-        return URLSession(configuration: c)
+        return URLSession(configuration: c, delegate: Redirects(), delegateQueue: nil)
     }()
     func fetch(_ address: String, _ reply: @escaping (Any?, String?) -> Void) {
         guard let u = URL(string: address), ["http", "https"].contains(u.scheme ?? "") else { return reply(nil, "not a web address") }
