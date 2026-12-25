@@ -42,9 +42,15 @@ function openProject(p) {
 }
 function drawProjects() {
   const list = S.projects.toSorted((a, b) => b.updated - a.updated);
-  fill($('projects'), list.length ? list.map((p) => h('div', { class: 'item' + (p === S.project ? ' on' : '') },
+  const name = S.projects.includes(S.project) && h('label', { class: 'name' }, h('span', { class: 'soft' }, 'Name'), h('input', { type: 'text', value: S.project.title, 'aria-label': 'Name of this page', onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); closePops(); } }, onchange: (e) => rename(e.target.value) }));
+  fill($('projects'), name, list.length ? list.map((p) => h('div', { class: 'item' + (p === S.project ? ' on' : '') },
     h('button', { onclick: () => { closePops(); openProject(p); } }, h('b', null, p.title || 'Untitled page'), h('small', null, S.job?.project === p ? 'Being written now' : S.queue.some((q) => q.project === p) ? 'Waiting for its turn' : `${ago(p.updated)}, ${p.versions.length} version${p.versions.length === 1 ? '' : 's'}`)),
     h('button', { title: native ? 'Move to the Trash' : 'Delete', 'aria-label': 'Delete ' + (p.title || 'Untitled page'), onclick: (e) => removeProject(p, e.currentTarget) }, '×'))) : h('p', { class: 'soft', style: 'margin:8px 10px' }, 'Pages you make are kept here.'));
+}
+/** A name given by hand stays; an emptied one goes back to the page's own title. */
+function rename(to) {
+  const p = S.project; p.named = !!to.trim(); p.title = to.trim() || titleOf(page()) || p.title;
+  save(); drawTitle();
 }
 async function removeProject(p, button) {
   if (S.job?.project === p) return toast('Stop the page being written first.');

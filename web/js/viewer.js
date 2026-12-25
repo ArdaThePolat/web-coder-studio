@@ -64,6 +64,7 @@ addEventListener('message', (e) => {
   if (m.studio === 'ready' && f === loading) swap();
   else if (m.studio === 'scroll') { if (f === shown) scroll = m.y; }
   else if (m.studio === 'pinch') { if (f === shown) { const r = f.el.getBoundingClientRect(); pinch({ by: wheel(m), x: r.left + m.x * scale, y: r.top + m.y * scale }); } }
+  else if (m.studio === 'focus') { if (f === shown && document.activeElement !== f.el) f.el.focus(); }
   else if (m.studio === 'pan') { if (f === shown) slide(m.x, m.y); }
   else if (!f.quiet) on(m);
 });

@@ -98,7 +98,9 @@
       style: { fontSize: parseFloat(s.fontSize), bold: +s.fontWeight >= 600, color: s.color, background: s.backgroundColor, textAlign: s.textAlign } });
   };
   const move = (e) => { const el = part(e.target); if (typing) return; if (el && el !== it) { place(hover, el); hover.firstChild.textContent = owner(el) || el.tagName.toLowerCase(); } else hover.style.display = 'none'; };
-  const pick = (e) => { if (typing?.el.contains(e.target)) return; e.preventDefault(); e.stopImmediatePropagation(); finish(true); window.focus(); choose(part(e.target)); };      // focus: Enter, Delete and ⌘Z are for the chosen part
+  // the keys are for the chosen part now. A frame cannot always take the focus itself: then the studio gives it
+  const focus = () => { window.focus(); if (!document.hasFocus()) send('focus'); };
+  const pick = (e) => { if (typing?.el.contains(e.target)) return; e.preventDefault(); e.stopImmediatePropagation(); finish(true); focus(); choose(part(e.target)); };
   const again = (e) => { if (typing?.el.contains(e.target)) return; e.preventDefault(); e.stopImmediatePropagation(); const el = part(e.target); if (el) type(el, e.clientX, e.clientY); };
   const block = (e) => { if (typing?.el.contains(e.target)) return; e.preventDefault(); e.stopImmediatePropagation(); };
 
@@ -111,7 +113,7 @@
     field.style.cssText = 'outline:2px solid #e5482d;outline-offset:3px;border-radius:1px;cursor:text;min-width:1ch;display:inline-block;white-space:pre-wrap;user-select:text;-webkit-user-select:text';
     node.replaceWith(field); field.textContent = was; typing = { el: field, node, was, s: +el.dataset.s, nth: same.indexOf(node), of: same.length };
     choose(el, true); hover.style.display = 'none';
-    field.focus(); getSelection().selectAllChildren(field);
+    focus(); field.focus(); getSelection().selectAllChildren(field);
   }
   function finish(keep) {
     if (!typing) return;

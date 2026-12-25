@@ -1,7 +1,7 @@
 // Drives the interface in headless Chrome against the mock server: every feature that needs no model.
 //   npm i && node tests/ui-test.mjs        CHROME=<path> picks another Chrome;  SHOTS=<dir> keeps pictures
 import puppeteer from 'puppeteer-core'; import { spawn } from 'child_process'; import fs from 'fs'; import os from 'os'; import path from 'path';
-const chrome = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', port = 8795, shots = process.env.SHOTS;
+const chrome = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', port = +(process.env.PORT || 8795), shots = process.env.SHOTS;
 const mock = spawn(process.execPath, [new URL('mock-server.mjs', import.meta.url).pathname, String(port)], { env: { ...process.env, PACE: '4' } });
 await new Promise((r) => mock.stdout.once('data', r));
 const b = await puppeteer.launch({ executablePath: chrome, headless: true, defaultViewport: { width: 1360, height: 860 } });
@@ -201,11 +201,13 @@ const parts = {
     await o.goto('file://' + file); await wait(400);
     ok('the standalone page works offline', !asked.length && (await o.evaluate(() => document.body.innerText)).includes('Cups sold') && await o.evaluate(() => !!Chart.getChart(document.querySelector('canvas'))), asked.join());
     ok('and is small', text.length < 450000, text.length); fs.unlinkSync(file);
-    await g.click('#project'); await wait(100); await g.shot('projects'); ok('all pages are listed', (await g.$$('#projects .item')).length === 2);
+    await g.click('#project'); await wait(100); await g.shot('projects'); await g.$eval('#projects .name input', (e) => { e.value = 'My shop'; e.dispatchEvent(new Event('change')); }); ok('a page can be renamed', await g.text('#project-name') === 'My shop'); ok('all pages are listed', (await g.$$('#projects .item')).length === 2);
     await g.keyboard.press('Escape'); await g.click('#settings-open'); await wait(150); await g.shot('settings'); ok('settings open', await g.$eval('#settings', (d) => d.open));
     ok('nothing went wrong in the studio', !g.errors.length, g.errors.join());
   },
 };
-await Promise.all(Object.entries(parts).map(([n, f]) => f().catch((e) => ok(n + ' ran to the end', false, e.stack))));
+// ONLY=hand,queue runs some parts
+const only = process.env.ONLY?.split(',');
+await Promise.all(Object.entries(parts).filter(([n]) => !only || only.includes(n)).map(([n, f]) => f().catch((e) => ok(n + ' ran to the end', false, e.stack))));
 await b.close(); mock.kill();
 console.log(failed ? `\n${failed} failed` : '\nall passed'); process.exit(failed ? 1 : 0);
