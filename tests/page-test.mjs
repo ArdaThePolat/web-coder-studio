@@ -241,6 +241,10 @@ test('one picture of a list is replaced, not all', () => {
   assert.equal(hand.setPicture(code, Babel, { start, was: 'b.jpg', now: 'me.png', nth: 1, of: 2 }).code, code.replace('b.jpg', 'me.png')); assert.ok(hand.setPicture(code, Babel, { start, was: 'c.jpg', now: 'me.png', nth: 1, of: 2 }).error);
   assert.ok(hand.setPicture('<img src="a.jpg" />', Babel, { start: 0, was: 'a.jpg', now: 'me.png' }).code.includes('src="me.png"'));
 });
+test('a rule for something that is not in the part is no change of it', () => {
+  const at = '<p className="a b">x</p><i className="far">y</i>', w = (rules, jsx) => prompt.within(rules, jsx, at).replace(/\s+/g, ' ').trim();
+  assert.equal(w('.far { color: red; } .a, .far { margin: 0; } .new { top: 1px; } p { left: 0; }', '<p className="a b">x</p>'), '.a { margin: 0; } .new { top: 1px; } p { left: 0; }'); assert.ok(w('.far { color: red; }', '<p><Far /></p>').includes('.far'));
+});
 test('figures that are not in the data are named', () => {
   const t = parseTable('month,class,students,revenue\n2026-01,Vinyasa,142,630\n2026-01,Yin,130,450\n2026-02,Vinyasa,148,720\n2026-02,Yin,128,420', 'c.csv'), data = { c: t };
   assert.ok(facts(t).some((f) => f === 'students by class: Vinyasa 290; Yin 258.'));

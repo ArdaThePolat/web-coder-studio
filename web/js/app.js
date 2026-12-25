@@ -652,7 +652,7 @@ async function changePart(job, me, target, wish) {
       : await steps(job, P.item(request), 'Only this element changes, and only what the request says: ', [{ open: '```jsx\n', first, limit: Math.max(500, Math.round(jsx.length / 1.5)) },
         ([t]) => ({ open: `\n\`\`\`\n\n${alike(t) ? 'The JSX stays the same. The change is made by these CSS rules, with their new values' : 'CSS rules that are new or have new values'} (rules that stay the same are left out):\n\`\`\`css\n`, limit: 700 })], temperature);
     if (!got) continue;
-    const [mark, rules] = one ? [jsx, got[0]] : got; let fresh = P.newRules(html, rules), code = s.code, at = start;
+    const [mark, rules] = one ? [jsx, got[0]] : got; let fresh = P.within(P.newRules(html, rules), one ? `${jsx} ${cls}` : mark, html), code = s.code, at = start;
     if (!one && !alike(mark)) { const c = hand.setItem(code, Babel, { start, jsx: mark, free: P.frees(me.text) }); if (c.error) { console.info('Not used:', c.error, mark); continue; } code = c.code; }
     if (fresh) {
       // a style set on the element itself would win over any rule

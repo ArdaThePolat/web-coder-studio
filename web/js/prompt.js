@@ -261,6 +261,13 @@ export function onlyFor(own, rules, html = '') {
 export const clash = (rules, styles) => { const set = new Set([...rules.matchAll(/([\w-]+)\s*:/g)].map((m) => m[1].replace(/-(\w)/g, (_, c) => c.toUpperCase()))); return styles.filter((k) => set.has(k) || (/^background/.test(k) && set.has('background')) || (/^font/.test(k) && set.has('font')) || (/^border/.test(k) && set.has('border')) || (/^(padding|margin)/.test(k) && set.has(/^[a-z]+/.exec(k)[0]))); };
 /** The same rules, said so that they hold against a style on the element itself. */
 export const firmly = (rules) => rules.replace(/([^;{}]+:[^;{}]+?)(\s*!important)?\s*;/g, '$1 !important;');
+/** Of these rules, those that can touch something in the element: one about a class that only stands elsewhere on the page changes nothing here. */
+export function within(rules, jsx, html) {
+  if (/<[A-Z]/.test(jsx)) return rules;       // what a component draws is not seen here
+  const fixed = new Set([...html.matchAll(/className="([^"]*)"/g)].flatMap((m) => m[1].split(/\s+/)));
+  const here = (sel) => [...(sel.trim().split(/[\s>+~]+/).at(-1).matchAll(/\.([\w-]+)/g))].every(([, c]) => !fixed.has(c) || new RegExp(`(?<![\\w-])${c}(?![\\w-])`).test(jsx));
+  return print(rulesOf(rules).map((r) => (r.sel.startsWith('@') ? r : { ...r, sel: r.sel.split(/,(?![^(]*\))/).filter(here).join(',') })).filter((r) => r.sel));
+}
 /** Rules with a class the page does not have yet: they cannot reach anything that is there. */
 export const newcomers = (html, rules) => { const known = new Set([...css(html).matchAll(/\.([\w-]+)/g)].map((m) => m[1])); return print(rulesOf(rules).filter((r) => /keyframes/.test(r.sel) || r.sel.split(',').every((s) => [...s.matchAll(/\.([\w-]+)/g)].some((m) => !known.has(m[1]))))); };
 /** A class for an element that no other has yet. */

@@ -164,6 +164,22 @@ wrote. A second request about the same part rewrote its section; "only this one"
 coloured the whole card, and went by position, so it passed to another card when one was deleted; a rule
 like `h1 + p` reached the neighbour. All were fixed and its probes run again.
 
+A second pass found most of that gone and seven more, in the fixes themselves: the mark for "only this
+one" showed up in a table that prints whole rows, five equal stars could not be told apart, "make this text
+stand out" rewrote the words, a rule for dark mode held always, and removing a button was refused because
+it can be clicked. Fixed too. Known and left: within five seconds of a real click in Edit mode, a page's own
+script could still choose or move a part; it can never send a request.
+
+| 2026-12-25 | result |
+| --- | --- |
+| `node tests/page-test.mjs` | 40 of 40 |
+| `node tests/ui-test.mjs` | all passed |
+| `tests/webkit/run.sh` | all passed, 4 runs in a row. Before that it failed now and then: its window lay under the real mouse, and is off the screen now |
+| "change this to: Clay nights in Kadıköy", Q8_0 | exactly those words, 2 s, without the model |
+| "underline this one", one card's title of three | right, 3 s |
+| "make this text stand out", heading | larger, its second half in the accent colour, 9 s |
+| "remove the button from the cards", asked about the picture of a card | nothing changed, and the reply claimed it did. A rule for what is not in the part is no change since |
+
 **Sliding while zoomed in:** at 181% the view could move 31 px of 780, because WebKit does not enlarge a
 scroll area when only a transform grows. The earlier check of this used a page and a scroll bar style
 that hid it. `tests/webkit/run.sh` now runs with both styles.
