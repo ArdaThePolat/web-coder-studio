@@ -52,7 +52,12 @@ real pages, and write the date, the setup and the numbers in `docs/benchmarks.md
   (`app.js`, `steps` and `write`). `docs/benchmarks.md` says what else was tried and failed: read it
   before changing how pages are made or changed.
 - The generated page is untrusted. It runs in a sandboxed frame with no origin, and the Swift side
-  answers only the studio's own page. Keep `allow-same-origin` out of the frame.
+  answers only the studio's own page. Keep `allow-same-origin` out of the frame, and `connect-src` out
+  of `POLICY` in `page.js`. What it posts is a claim, not a command: `app.js` checks it.
+- In WebKit that frame shares a thread with the studio, so a loop in it stops everything: `guard` in
+  `page.js` cuts loops off, and a page that hung the window is not reopened by itself.
+- The model does not calculate. Whatever it writes about data gets the figures finished (`facts` in
+  `data.js`), also for one changed section; `strange` in `prompt.js` names figures it made up.
 - The model server listens on 127.0.0.1 and needs a key made at each start. Keep both.
 - Nothing leaves the computer except the model download and what a generated page itself loads
   (photos, fonts). No analytics.

@@ -81,3 +81,27 @@ n-gram drafting reaches 130 to 170 tokens/s, so that takes one to two minutes.
 | --- | --- | --- | --- |
 | 2026-12-24 | zoom and sliding | `npm test` (Chrome) | first run: a slow pinch drifted 33 px sideways, because browsers round scroll positions; the exact position is kept since. Then all passed |
 | 2026-12-24 | the same in WebKit, macOS 27.2.1 | a small window with `Zoom.swift` and the interface, given synthesized pinch and scroll events | 40 pinches of 1.5%: 181%, the point under the fingers stays. Slides of 160,120 / -200,0 / 0,-540 px land to the pixel. Not tried by a script: a hand on a real trackpad |
+| 2026-12-25 | editing by hand, on 72 pages the model wrote | each edit tried on six parts of every page, compiled, content compared | text 177 of 177, style 432 of 432, remove 417, copy 410, move 224 of 432; the rest is refused with its reason. All pages still compile. First try: moving a section doubled it, because Babel rewrote the tree while it was read |
+| 2026-12-25 | the same in WebKit | the app's window class with a page that clicks, types and presses Enter in itself | the words change, in the page and in its source |
+| 2026-12-25 | a page with an endless loop, WebKit | the same window | before: the window stopped answering, again at every start. Now: cut off after 2 s with a message |
+| 2026-12-25 | a page that posts, fetches and prints by itself, WebKit | the same window and a local server that listens | before: it opened an address, asked to save and sent its text out. Now: nothing opened, nothing arrived |
+| 2026-12-25 | pausing the download | a slow local server in place of Hugging Face | before: 3 transfers went on. Now 0; the resumed file passes its checksum |
+
+# Two people try the studio, 2026-12-25
+
+One went through the published version as a developer (code, builds, probes with a mock model), one as
+a first-time user with the real model, for 35 minutes each and without knowing of the other. The first
+reproduced 30 defects, the second found 12 larger ones and a dozen small. What the user asked for,
+before and after, with the same model (Q8_0) and the same pages:
+
+| request | before | after |
+| --- | --- | --- |
+| "how do I put this website online?" | 1,200 tokens of planning, no answer | four right steps, 8 s |
+| "suggest three shorter headlines" | the same | three headlines, 39 s |
+| "make it nicer" | "Changed Hero"; one invisible attribute | a map added to one section, 60 s. Not what everyone would call nicer |
+| "Find us in Kadıköy" | Kadıkōy | the model still writes Kadıkōy; the studio puts it right |
+| "chart more big and color green" | "Changed Hero", nothing seen | first try: a new section, 85 s; second: over 5 minutes for the whole page. Now set without the model, at once |
+| "a section about the history of yoga, with a photo", Web on | sources about the word *data* | sources about yoga; the photo's address was made up, so a photo that is asked for is looked up since |
+| "a section that compares the three classes" | 216, 143 and 102 students for 303, 200 and 143 | the right totals; three other figures made up, and named in the reply |
+
+The last one was not in either report: it came up while their findings were being checked.
