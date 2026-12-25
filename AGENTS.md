@@ -39,6 +39,7 @@ update, not to test.
 ```bash
 npm install      # once: puppeteer-core, for the tests only
 npm test         # page handling in Node, then the interface in headless Chrome against a mock model
+tests/webkit/run.sh   # macOS: pinching and sliding in WebKit; run it after a change to zooming, Zoom.swift or frame.js
 npm run mock     # the interface at http://localhost:8790 with canned replies, no model needed
 ```
 

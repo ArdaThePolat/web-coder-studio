@@ -16,3 +16,14 @@ func watchPinches(over view: NSView, then: @escaping (_ by: CGFloat, _ at: CGPoi
         return nil
     }
 }
+
+/// Report the glide after two fingers have slid and left the trackpad. A page that moves itself gets
+/// the sliding from WebKit, but not the glide. `first` is true where one begins.
+func watchGlides(over view: NSView, then: @escaping (_ by: CGPoint, _ first: Bool) -> Void) -> Any? {
+    NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak view] e in
+        if let view, e.window === view.window, !e.momentumPhase.isEmpty {
+            then(CGPoint(x: -e.scrollingDeltaX, y: -e.scrollingDeltaY), e.momentumPhase.contains(.began))
+        }
+        return e
+    }
+}

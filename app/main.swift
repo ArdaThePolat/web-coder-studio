@@ -41,7 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent(appName)
     lazy var projects = support.appendingPathComponent("projects")
     lazy var engine = Engine(support: support)
-    var window: NSWindow!, web: WKWebView!, activity: NSObjectProtocol?, pinches: Any?, ended: DispatchSourceSignal?
+    var window: NSWindow!, web: WKWebView!, activity: NSObjectProtocol?, pinches: Any?, glides: Any?, zoomed = false, ended: DispatchSourceSignal?
 
     func applicationDidFinishLaunching(_ n: Notification) {
         try? FileManager.default.createDirectory(at: projects, withIntermediateDirectories: true)
@@ -58,7 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         window.contentView = web; window.delegate = self; window.isReleasedWhenClosed = false
         window.center(); window.setFrameAutosaveName("main")
         menu()
-        pinches = watchPinches(over: web) { [weak self] by, at in self?.call("pinch", ["by": by, "x": at.x, "y": at.y]) }
+        watchFingers()
         engine.onChange = { [weak self] s in self?.call("engine", s) }
         web.load(URLRequest(url: URL(string: "studio://app/index.html")!))
         window.makeKeyAndOrderFront(nil)
@@ -89,6 +89,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         return .terminateLater
     }
     func windowShouldClose(_ w: NSWindow) -> Bool { NSApp.terminate(nil); return false }
+
+    /// Two fingers on the trackpad: pinches, and the glide after a slide.
+    func watchFingers() {
+        pinches = watchPinches(over: web) { [weak self] by, at in self?.call("pinch", ["by": by, "x": at.x, "y": at.y]) }
+        glides = watchGlides(over: web) { [weak self] by, first in if self?.zoomed == true { self?.call("glide", ["x": by.x, "y": by.y, "first": first]) } }
+    }
 
     /// window.studio.<name>(value) in the page
     func call(_ name: String, _ value: Any) {
@@ -126,6 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         case "browser":
             let f = FileManager.default.temporaryDirectory.appendingPathComponent("\(appName) preview.html")
             do { try text.write(to: f, atomically: true, encoding: .utf8); NSWorkspace.shared.open(f); reply(true, nil) } catch { reply(nil, error.localizedDescription) }
+        case "zoomed": zoomed = b["on"] as? Bool == true; reply(true, nil)
         case "copy": NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string); reply(true, nil)
         case "link": if let u = URL(string: text), ["http", "https"].contains(u.scheme ?? "") { NSWorkspace.shared.open(u) }; reply(true, nil)
         case "fetch": fetch(text, reply)

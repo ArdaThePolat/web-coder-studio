@@ -914,6 +914,7 @@ function back(what, f) {
 window.studio = {
   engine: setEngine, flush,
   pinch: (p) => { if (S.tab === 'preview') viewer.pinch(p); },
+  glide: viewer.glides,
   menu: (id) => ({ new: () => openProject(blank()), attach: () => $('file').click(), settings, preview: () => setTab('preview'), code: () => setTab('code'), data: () => setTab('data'), reload: () => $('reload').click(), pick: () => { setTab('preview'); $('pick').click(); }, present: () => { setTab('preview'); viewer.present(); }, zoomIn: viewer.zoomIn, zoomOut: viewer.zoomOut, zoomFit: viewer.zoomFit, undo: () => back('undo', undo), redo: () => back('redo', redo) })[id]?.() ?? (['standalone', 'source', 'pdf', 'png', 'browser'].includes(id) && doExport(id)),
 };
 
