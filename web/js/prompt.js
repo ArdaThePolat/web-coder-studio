@@ -41,7 +41,7 @@ export function parts(t) {
   return [
     ...(measures.length ? measures : [null]).slice(0, 3).map((k) => ({ columns: [k, time].filter(Boolean), name: `${own}Total${k ? pascal(k) : 'Rows'}`, what: `a figure with its label${time ? ' and how the latest ' + time + ' compares' : ''}`, jsx: `<DataTotal rows={${rows}}${k ? ` y=${q(k)}` : ''}${time ? ` time=${q(time)}` : ''} />` })),
     time && chart(time, 'line', `a line chart of ${measure || 'rows'} over time`), ...groups.map((g) => chart(g, 'bar', `a bar chart of ${measure || 'rows'} by ${g}`)),
-    ...groups.map((g) => ({ columns: [g], name: `${own}${pascal(g)}Filter`, what: `buttons that filter all charts and totals by ${g}`, jsx: `<DataFilter by=${q(g)} rows={${rows}} />` })),
+    ...groups.map((g) => ({ columns: [g], name: `${own}${pascal(g)}Filter`, what: `buttons that filter the charts and totals below by ${g}; place it above them`, jsx: `<DataFilter by=${q(g)} rows={${rows}} />` })),
   ].filter(Boolean).map((p, i, all) => {      // headings in other scripts can come down to the same name
     const same = all.slice(0, i).filter((o) => o.name === p.name).length; return same ? { ...p, name: p.name + (same + 1) } : p;
   });
@@ -54,11 +54,11 @@ export function name(tables, saved) {
 /** The same parts as a script for the page: { names, code }. */
 export function partsOf(data, photos) {
   const tables = name(Object.values(data)), all = tables.flatMap((t) => parts(t).map((p) => ({ ...p, table: t.name })));
-  const table = all.length ? `(() => {\n${tables.map((t) => `const ${t.name}Rows = DATA.${t.name} || [];`).join('\n')}\n${all.map((p) => `window.${p.name} = function ${p.name}() { return ${p.jsx}; };`).join('\n')}\n})();\n` : '';
+  const table = all.length ? `(() => {\n${tables.map((t) => `const ${t.name}Rows = DATA.${t.name} || [];`).join('\n')}\n${all.map((p) => `window.${p.name} = function ${p.name}(own) { return ${p.jsx.replace(/ \/>$/, ' {...own} />')}; };`).join('\n')}\n})();\n` : '';
   const names = all.map((p) => p.name), pics = photoPart(photos);
   return { names, photo: pics, tables: tables.map((t) => ({ name: t.name, needs: Object.fromEntries(all.filter((p) => p.table === t.name).map((p) => [p.name, p.columns])) })), code: `${table}window.__parts = ${JSON.stringify([...names, 'Photo'])};` };
 }
-const given = (t) => `Findings from ${t.file}, already worked out. Use these figures exactly as they are, and no others. No currency is known, so write none unless the request names it:\n${facts(t).map((f) => '- ' + f).join('\n')}\n\nA script of the page has loaded these finished components. Place each one you need inside your own cards and sections, without props and without defining it:\n${parts(t).map((p) => `<${p.name} /> ${p.what}`).join('\n')}`;
+const given = (t) => `Findings from ${t.file}. Use these figures exactly as they are, and no others, and call something the highest or lowest only where this list does. Write for the reader of the page: not about this list, or about how figures were supplied. No currency is known, so write none unless the request names it:\n${facts(t).map((f) => '- ' + f).join('\n')}\n\nA script of the page has loaded these finished components. Place each one you need inside your own cards and sections, without props and without defining it:\n${parts(t).map((p) => `<${p.name} /> ${p.what}`).join('\n')}`;
 
 const COMPACT = 'Keep the page compact: at most five sections that fit about two screens, and short CSS (under 90 rules) with shared classes instead of a class for every element.';
 
@@ -247,6 +247,32 @@ export function onlyNew(html, rules, change) {
   return print(rulesOf(rules).filter((r) => [...r.sel.matchAll(/\.([\w-]+)/g)].some((m) => !known.has(m[1]))));
 }
 
+/** A section as it is seen: without what only shows in the code. A change of nothing else is no change. */
+export const seen = (jsx) => jsx.replace(/\{\/\*[\s\S]*?\*\/\}|\/\*[\s\S]*?\*\/|(?<![:"'])\/\/[^\n]*/g, '').replace(/\s(?:aria-[\w-]+|role|title|alt|id|key|data-[\w-]+)=(?:"[^"]*"|'[^']*'|\{[^{}]*\})/g, '').replace(/[\s;]/g, '');
+
+const near = (a, b) => {       // at most one letter other, more or less
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0; while (i < a.length && a[i] === b[i]) i++;
+  let j = 0; while (j < Math.min(a.length, b.length) - i && a.at(-1 - j) === b.at(-1 - j)) j++;
+  return Math.max(a.length, b.length) - i - j <= 1;
+};
+/** Words of the request with letters English does not have, put right where the model misspelled them: Kadıkōy → Kadıköy. */
+export function spell(html, request, before = '') {
+  const words = (t) => new Set(t.match(/\p{L}[\p{L}\p{M}]{3,}/gu) || []), plain = (w) => plainLetters(w).toLowerCase(), foreign = (w) => /[^\x00-\x7f]/.test(w);
+  const asked = words(request), had = words(before);
+  for (const w of asked) {
+    if (!foreign(w)) continue;
+    const missing = !words(html).has(w);
+    for (const x of words(html)) {
+      if (asked.has(x) || had.has(x) || x[0] !== w[0]) continue;
+      // the same letters with other marks, or a letter off when the word itself is nowhere
+      const wrong = plain(x) === plain(w) ? foreign(x) || missing : missing && near(plain(x), plain(w));
+      if (wrong) html = html.replace(new RegExp(`(?<![\\p{L}\\p{M}])${x}(?![\\p{L}\\p{M}])`, 'gu'), w);
+    }
+  }
+  return html;
+}
+
 /** Put a changed component back. Null when the reply does not hold it. */
 export function applyPart(html, name, jsx, rules = '') {
   const reply = inPage(jsx.replace(/^\s*(?:import|export default)\b[^\n]*\n/gm, '')), fresh = component(reply, name), old = component(html, name);
@@ -283,5 +309,7 @@ export function applyAdd(html, jsx, rules, change) {
   return { name, html: addCss(html.slice(0, start) + indent(code, topIndent(html)) + '\n\n' + html.slice(start, app.from) + lines.join('\n') + html.slice(app.to), rules, name) };
 }
 
+/** How an answer is begun: left to itself the model plans a page, in the answer. */
+export const ANSWER = '<think>\nThis is a question, not a request to build anything. I answer it directly in a few short sentences, without code.\n</think>\n\nShort answer: ';
 /** A question, answered in words. */
-export const askSystem = (html, data) => `You are a helpful assistant for planning and improving web pages, slide decks and charts. Answer in plain language, short and concrete, without code unless asked. ${html ? `The person is working on the page "${titleOf(html)}". Its sections: ${components(html).filter((n) => n !== 'App').map((n) => `${n} (${visible(component(html, n).code) || 'no text'})`).join('; ')}.` : 'There is no page yet.'}${Object.values(data).map((t) => '\n\n' + tablePrompt(t)).join('')}`;
+export const askSystem = (html, data) => `You are a helpful assistant for planning and improving web pages, slide decks and charts. Answer in plain language, short and concrete, without code unless asked. The person made the page in an app called Web Coder Studio on their own computer. To put a page online: in the app choose Export, then Standalone page, which saves one HTML file; rename it index.html and upload it to a web host for plain files, such as Netlify Drop, Cloudflare Pages or GitHub Pages; the host gives an address to share. Forms on such a page send nothing until a form service is connected. ${html ? `The person is working on the page "${titleOf(html)}". Its sections: ${components(html).filter((n) => n !== 'App').map((n) => `${n} (${visible(component(html, n).code) || 'no text'})`).join('; ')}.` : 'There is no page yet.'}${Object.values(data).map((t) => '\n\n' + tablePrompt(t)).join('')}`;

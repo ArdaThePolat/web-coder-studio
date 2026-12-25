@@ -97,10 +97,11 @@ button.stop, button.stop:hover:not(:disabled) { background: var(--pencil); color
 .seg button[aria-checked=true], .seg button[aria-selected=true] { background: var(--raise); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / .14); }
 
 main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-main > header { gap: 6px; }
+main > header { gap: 4px 6px; flex-wrap: wrap; height: auto; min-height: 45px; padding-block: 6px; }       /* a narrow window gets a second line, not buttons on top of each other */
+main > header .pop { top: calc(100% - 4px); }
 #preview-tools { display: flex; align-items: center; gap: 2px; min-width: 0; }
 #web { color: var(--soft); }
-#web[aria-pressed=true] { background: var(--hover); color: var(--ink); font-weight: 600; box-shadow: inset 0 0 0 1px var(--soft); }
+#web[aria-pressed=true], #web[aria-pressed=true]:hover { background: var(--go); color: var(--go-ink); font-weight: 600; }
 .web ul { margin: 6px 0 8px; padding-left: 18px; }
 .web a { color: inherit; }
 #pick[aria-pressed=true] { background: var(--pencil-soft); color: var(--pencil); font-weight: 600; }
@@ -127,6 +128,7 @@ main > section { flex: 1; min-height: 0; display: flex; flex-direction: column; 
 #hand b { color: var(--pencil); max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #hand button { padding: 3px 8px; }
 #hand button[aria-pressed=true] { background: var(--hover); }
+#hand select { padding: 2px 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
 #hand i { width: 1px; height: 18px; background: var(--line); margin: 0 4px; }
 .tint { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 6px; }
 .tint:hover { background: var(--hover); }

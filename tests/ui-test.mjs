@@ -70,7 +70,7 @@ const parts = {
     await put(`window.tried = []; fetch('http://localhost:${port}/health', { mode: 'no-cors' }).then(() => tried.push('reached'), () => tried.push('refused')); for (const m of [{ studio: 'link', url: 'https://attacker.example/?d=1' }, { studio: 'print' }, { studio: 'picked', component: '.*', text: 'injected words', s: 1 }, { studio: 'typed', s: 1, was: 'a', now: 'b' }, { studio: 'key', key: 'delete' }]) setTimeout(() => parent.postMessage(m, '*'), 600);`);
     ok('a page cannot send anything out', String(await g.frame2().evaluate(() => tried)) === 'refused' && /wanted to connect/.test(await g.text('#problems')), await g.text('#problems'));
     ok('nor open an address by itself', !opened.length, opened.join());
-    await g.frame2().evaluate(() => { const a = document.createElement('a'); a.href = 'https://example.org/'; a.textContent = 'out'; a.style.cssText = 'position:fixed;left:0;top:0;z-index:9;padding:20px'; document.body.append(a); }); { const b = await (await g.$('#sheet iframe')).boundingBox(); await g.mouse.click(b.x + 25, b.y + 25); } await wait(200);
+    await g.frame2().evaluate(() => { const a = document.createElement('a'); a.href = 'https://example.org/'; a.textContent = 'out'; a.style.cssText = 'position:fixed;left:0;top:0;z-index:9;padding:20px'; document.body.append(a); }); { const b = await (await g.$('#sheet iframe')).boundingBox(); await g.mouse.click(b.x + 25, b.y + 25); } for (let i = 0; i < 40 && !opened.length; i++) await wait(100);
     ok('a link that is clicked does open', opened.join() === 'https://example.org/', opened.join());
     ok('nor choose or change a part of itself', !/injected/.test(await g.text('#chips')) && await g.text('#version') === 'Version 2 of 2', await g.text('#chips'));
     await g.click('[data-tab=code]'); await g.$eval('#code-text', (e) => { e.value = e.value.replace('function Hero() {', 'function Hero() {\n for (;;) { }'); e.dispatchEvent(new Event('input')); }); await g.click('#code-run'); await g.click('[data-tab=preview]'); await wait(3500);
@@ -101,7 +101,7 @@ const parts = {
     // closed in the middle of a page
     await g.reload(); await g.waitForFunction(() => window.studio && document.querySelector('#engine').hidden); await g.click('#new'); await g.submit('Make a page slowly'); await g.waitForFunction(() => /^Draft, /.test(document.querySelector('#cover').innerText), { timeout: 25000 }); await wait(600);
     ok('the code is only shown while it is written', await g.$eval('#code-text', (e) => e.readOnly)); g.on('dialog', (d) => d.accept()); await g.reload(); await g.waitForFunction(() => window.studio && document.querySelector('#engine').hidden); await wait(500);
-    ok('a page cut off by closing keeps its finished sections', /finished sections were kept/.test(await g.text('#messages')) && await g.text('#version') === 'Version 1 of 1' && await g.shown('Notes'), await g.text('#messages'));
+    ok('a page cut off by closing keeps its finished sections', /finished sections were kept/.test(await g.text('#messages')) && await g.text('#version') === 'Version 1 of 1' && await g.shown('A steady first quarter'), await g.text('#messages'));
     await g.evaluate(() => [...document.querySelectorAll('#messages button')].find((b) => b.textContent === 'Try again').click()); await wait(300); ok('and Try again writes it anew', /Planning the page|Writing the page/.test(await g.text('#messages')), await g.text('#messages'));
     fs.rmSync(dir, { recursive: true }); ok('nothing went wrong in the studio', !g.errors.length, g.errors.join());
   },
@@ -113,11 +113,20 @@ const parts = {
     ok('the data tab charts the table', await g.evaluate(() => { const c = Chart.getChart(document.querySelector('#tab-data canvas')); return c?.config.type === 'line' && c.data.labels.length === 12 && c.data.datasets[0].data[0] === 100 + 184; }));
     for (const type of ['bar', 'area', 'donut', 'scatter', 'radar', 'pie']) { await g.select('#tab-data .form label:first-child select', type); await wait(250); }
     ok('every chart type draws', !g.errors.length && await g.evaluate(() => Chart.getChart(document.querySelector('#tab-data canvas')).config.type === 'pie'), g.errors.join());
+    // one line for each region
+    const choose = (label, v) => g.evaluate((l, v) => { const s = [...document.querySelectorAll('#tab-data .form label')].find((x) => x.innerText.startsWith(l)).querySelector('select'); s.value = v; s.dispatchEvent(new Event('change')); }, label, v);
+    await choose('Chart', 'line'); await choose('Split by', 'region'); await wait(300); ok('a chart can be split by a column', await g.evaluate(() => { const c = Chart.getChart(document.querySelector('#tab-data canvas')); return c.data.datasets.map((d) => d.label + d.data[0]).sort().join() === 'North100,South184'; }), await g.evaluate(() => JSON.stringify(Chart.getChart(document.querySelector('#tab-data canvas')).data.datasets.map((d) => [d.label, d.data.length])))); await g.shot('split'); await choose('Chart', 'pie'); await wait(200);
     await g.evaluate(() => [...document.querySelectorAll('#tab-data button')].find((x) => x.textContent === 'Start a page with it').click());
-    ok('a chart can be sent to the composer', (await g.$eval('#ask', (e) => e.value)).includes('<DataChart type="pie" data={DATA.studio_test} x="month" y="units" />'), await g.$eval('#ask', (e) => e.value));
+    ok('a chart can be sent to the composer', !(await g.$eval('#ask', (e) => e.value)).includes('<') && /Chart: units by month/.test(await g.text('#chips')), await g.text('#chips'));
     await g.click('#send'); await g.version(1); await g.click('[data-tab=preview]'); await g.shown('Save a note'); await wait(900);
     ok('a page made with data charts every row of it', await g.frame2().evaluate(() => DATA.studio_test.length === 24 && Chart.getChart(document.querySelector('canvas')).data.datasets[0].data[0] === 284), await g.text('#cover') + await g.text('#problems').catch(() => ''));
     ok('and a chart it began by hand is a real one', await g.frame2().evaluate(() => { const c = document.querySelectorAll('canvas'); return c.length === 2 && Chart.getChart(c[1]).data.datasets[0].label === 'Price' && !document.body.innerText.includes('drawn by hand'); }));
+    // its look can be changed by hand
+    await g.click('#pick'); await wait(300); { const f = await (await g.$('#sheet iframe')).boundingBox(), r = await g.frame2().evaluate(() => { const b = document.querySelector('canvas'); b.scrollIntoView({ block: 'center' }); const c = b.getBoundingClientRect(); return [c.left + c.width / 2, c.top + c.height / 2]; }); await wait(200); await g.mouse.click(f.x + r[0], f.y + r[1]); } await wait(300);
+    ok('a chart can be chosen', /Figures chart/.test(await g.text('#hand')) && !!(await g.$('#hand select')), await g.text('#hand')); await g.shot('chart');
+    const canvas = () => g.frame2().evaluate(() => { const c = Chart.getChart(document.querySelector('canvas')); return [c.config.type, c.canvas.parentNode.offsetHeight, c.data.datasets[0].backgroundColor].join(); });
+    await g.select('#hand select', 'bar'); await wait(1200); await g.evaluate(() => [...document.querySelectorAll('#hand button')].find((b) => b.textContent === 'Taller').click()); await wait(1200); await g.$eval('#hand input[type=color]', (e) => { e.value = '#0a7f2e'; e.dispatchEvent(new Event('change')); }); await wait(1200);
+    ok('and made a green, taller bar chart', await canvas() === 'bar,360,#0a7f2e', await canvas()); await g.evaluate(() => [...document.querySelectorAll('#hand button')].find((b) => b.textContent === 'Done').click()); await wait(200);
     const total = () => g.frame2().evaluate(() => /Total units\s+([\d,]+)/.exec(document.body.innerText)?.[1]), all = await total();
     await g.frame2().evaluate(() => [...document.querySelectorAll('[role=group] button')].find((b) => b.textContent === 'North').click()); await wait(100);
     ok('a filter changes the totals', all === '4,332' && await total() === '1,662', all + ' ' + await total());
@@ -150,14 +159,14 @@ const parts = {
     const body = () => g.frame2().evaluate(() => document.body.innerText), src = () => g.$eval('#code-text', (e) => e.value);
     await g.click('#pick'); await g.frame2().waitForFunction(() => document.documentElement.style.cursor === 'default'); await click('h1', 0, 2); await g.keyboard.type('Typed <by> {hand} & kept'); await g.shot('typing'); await g.keyboard.press('Enter'); await wait(900);
     ok('double-click and type changes the words', (await body()).includes('Typed <by> {hand} & kept') && (await src()).includes('Typed &lt;by&gt; &#123;hand&#125; &amp; kept') && await g.text('#version') === 'Version 2 of 2', await g.text('#version'));
-    await click('h1'); await g.shot('chosen'); ok('a click chooses a part and names it', (await g.text('#hand')).startsWith('Hero h1') && (await g.text('#chips')).startsWith('Hero'), await g.text('#hand'));
+    await click('h1'); await g.shot('chosen'); ok('a click chooses a part and names it', (await g.text('#hand')).startsWith('Hero heading') && (await g.text('#chips')).startsWith('Hero'), await g.text('#hand'));
     const size = () => g.frame2().evaluate(() => parseFloat(getComputedStyle(document.querySelector('h1')).fontSize)), was = await size();
     await press('Larger text'); await press('Larger text'); ok('A+ makes it larger, twice', await size() > was * 1.2, was + ' ' + await size());
     await g.$eval('#hand .tint input', (e) => { e.value = '#aa0000'; e.dispatchEvent(new Event('change')); }); await wait(900);
     ok('its colour can be chosen', await g.frame2().evaluate(() => getComputedStyle(document.querySelector('h1')).color) === 'rgb(170, 0, 0)');
     ok('all of it is one version', await g.text('#version') === 'Version 2 of 2');
     await press('Undo (⌘Z)'); await press('Undo (⌘Z)'); await press('Undo (⌘Z)'); ok('undo goes back step by step', await size() === was && (await body()).includes('Typed <by>'), await size());
-    await click('.hero p'); await g.keyboard.press('Escape'); await click('.panel h2'); await press('Wider'); ok('Wider chooses the part around it', (await g.text('#hand')).startsWith('SalesChart'), await g.text('#hand'));
+    await click('.hero p'); await g.keyboard.press('Escape'); await click('.panel h2'); await press('Wider'); ok('Wider chooses the part around it', (await g.text('#hand')).startsWith('Sales chart'), await g.text('#hand'));
     await press('Move up (⌥↑)'); let t = await body(); ok('a section moves up', t.indexOf('Cups sold') < t.indexOf('Typed'), t.slice(0, 80));
     await press('Move down (⌥↓)'); t = await body(); ok('and down again', t.indexOf('Cups sold') > t.indexOf('Typed'), t.slice(0, 80));
     await click('.panel h2'); await press('Bold'); await g.keyboard.press('Backspace'); await wait(900); ok('Delete takes a part away', !(await body()).includes('Cups sold by month\n'), await body());
@@ -236,7 +245,7 @@ const parts = {
     ok('a colour changes at once, as one version', await g.frame2().evaluate(() => getComputedStyle(document.querySelector('button')).backgroundColor) === 'rgb(190, 18, 60)' && await g.text('#version') === 'Version 3 of 3', await g.text('#version'));
     await g.keyboard.press('Escape'); await g.click('#reload'); await wait(900); ok('and is still there after a reload', await g.frame2().evaluate(() => getComputedStyle(document.querySelector('button')).backgroundColor) === 'rgb(190, 18, 60)');
     await g.submit('Add a section with next steps after the chart'); await g.version(4);
-    ok('a new section is placed before the end', await g.shown('Next steps') && /Added NextSteps/.test(await g.text('#messages')), await g.text('#messages'));
+    ok('a new section is placed before the end', await g.shown('Next steps') && /Added “Next steps”/.test(await g.text('#messages')), await g.text('#messages'));
     await g.submit('break it: a new headline'); await g.version(5);
     ok('when a small change fails the page is written again', await g.shown('Written again') && /whole page was written again/.test(await g.text('#messages')));
     for (const w of ['1440', '390']) { await g.click(`[data-width="${w}"]`); await wait(300); ok(`the preview is ${w} px wide`, await g.frame2().evaluate(() => innerWidth) === +w); } await g.shot('phone');

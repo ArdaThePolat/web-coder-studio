@@ -21,6 +21,7 @@
       const url = e.target.currentSrc || e.target.src || e.target.href || '';
       return send('missing', { what: e.target.tagName.toLowerCase(), url: String(url).slice(0, 300) });
     }
+    if (/^ResizeObserver loop/.test(e.message)) return;       // a notice of the browser, not a mistake
     const names = [...(e.error?.stack || '').matchAll(/^\s*(?:at (?:new )?)?([A-Z]\w+)(?: \(|@)/gm)].map((m) => m[1]);
     problem(e.message, names.find((n) => !/^(Array|Object|Map|Set|Function|Promise|String|Number|DataChart|Error|TypeError|ReferenceError|DraftPart)$/.test(n)));
   }, true);
@@ -94,8 +95,8 @@
     if (!el) { if (!quiet) send('picked', { none: true }); return; }
     const s = getComputedStyle(el), cls = typeof el.className === 'string' ? el.className.trim().split(/\s+/).filter(Boolean) : [];
     tag.textContent = owner(el) || el.tagName.toLowerCase();
-    send('picked', { quiet, component: owner(el), tag: el.tagName.toLowerCase(), classes: cls.slice(0, 4), text: (el.innerText || el.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ').slice(0, 140),
-      s: +el.dataset.s, nth: twins(el).indexOf(el), of: twins(el).length, words: words(el).length > 0, up: !!part(el.parentElement),
+    send('picked', { quiet, component: owner(el), tag: el.tagName.toLowerCase(), classes: cls.slice(0, 4), text: (el.dataset.chart ? 'chart' : el.innerText || el.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ').slice(0, 140),
+      s: +el.dataset.s, nth: twins(el).indexOf(el), of: twins(el).length, words: words(el).length > 0, chart: el.dataset.chart, up: !!part(el.parentElement),
       style: { fontSize: parseFloat(s.fontSize), bold: +s.fontWeight >= 600, color: s.color, background: s.backgroundColor, textAlign: s.textAlign } });
   };
   const move = (e) => { const el = part(e.target); if (typing) return; if (el && el !== it) { place(hover, el); hover.firstChild.textContent = owner(el) || el.tagName.toLowerCase(); } else hover.style.display = 'none'; };

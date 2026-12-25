@@ -66,6 +66,8 @@ export async function photos(q, name = '', n = 3) {
 
 /** The name a request is about, from its capital letters: "Galata Tower". '' when it names nothing. */
 export function subject(request) {
+  // names in code and of files are not what it is about
+  request = request.replace(/<[^>]*>?|\{[^}]*\}?|\b\S+\.\w{2,4}\b/g, ' ');
   const runs = [...request.matchAll(/\p{Lu}[\p{L}\d’'-]*(?:\s+(?:(?:of|the|de|la|al|von|van|and)\s+)*\p{Lu}[\p{L}\d’'-]*)*/gu)]
     // the first word of a sentence has a capital for another reason
     .filter((m) => !(/(?:^|[.!?:\n]\s*)$/.test(request.slice(0, m.index)) && !/\s/.test(m[0]))).map((m) => ({ text: m[0].replace(/^(?:Make|Build|Create|Write|Design|Add|Show|The|A|An)\s+/, ''), at: m.index })).filter((r) => r.text.length > 2 && !/^(?:I|CSV|JSON|PDF|HTML|FAQ|Use|DataChart|English)$/.test(r.text));

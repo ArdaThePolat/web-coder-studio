@@ -6,10 +6,13 @@
 
 const HOST = (n) => n?.type === 'JSXElement' && n.openingElement.name.type === 'JSXIdentifier' && /^[a-z]/.test(n.openingElement.name.name);
 
+/** The studio's own charts pass the mark on to the figure they draw. */
+const CHART = /^(?:DataChart|(?!Data)\w+By[A-Z]\w*)$/;
+
 /** Babel plugin: each element carries where it starts in the source. */
 export const marks = ({ types: t }) => ({ visitor: { Program(path) {
   path.traverse({ JSXOpeningElement(p) {
-    if (HOST(p.parent) && p.node.start != null) p.node.attributes.push(t.jsxAttribute(t.jsxIdentifier('data-s'), t.stringLiteral(String(p.node.start))));
+    if ((HOST(p.parent) || CHART.test(p.node.name.name)) && p.node.start != null) p.node.attributes.push(t.jsxAttribute(t.jsxIdentifier('data-s'), t.stringLiteral(String(p.node.start))));
   } });
 } } });
 

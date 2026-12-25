@@ -6,6 +6,7 @@
 //   type      bar | line | area | pie | donut | scatter | radar
 //   data      an array of objects;  x  the label column;  y  a number column, or several
 //   stacked, horizontal, height (px), title, prefix ("$"), suffix ("%"), colors (array)
+//   split     a text column: one line or bar for each of its values
 //   agg       how rows with the same x are combined: sum (default) | mean | count | none
 (function () {
   const h = React.createElement;
@@ -73,8 +74,15 @@
     const x = keys.includes(props.x) ? props.x : keys.find((k) => num(input[0][k]) === null) || keys[0];
     let ys = list(props.y).filter((k) => keys.includes(k));
     if (!ys.length) ys = keys.filter((k) => k !== x && num(input[0][k]) !== null).slice(0, 1);
-    const rows = type === 'scatter' ? input : combine(input, x, ys, agg).rows;
-    const names = list(label).length === ys.length ? list(label) : [];
+    let source = input, how = agg, names = list(label).length === ys.length ? list(label) : [];
+    if (keys.includes(props.split) && props.split !== x && ys.length === 1 && !['pie', 'donut', 'scatter'].includes(type)) {
+      const y = ys[0], size = new Map(); for (const r of input) { const k = String(r[props.split] ?? ''); size.set(k, (size.get(k) || 0) + (agg === 'count' ? 1 : num(r[y]) || 0)); }
+      // eight colours can be told apart: the smallest groups share the last one
+      const top = [...size].sort((a, b) => b[1] - a[1]).map(([k]) => k), own = top.length > 8 ? top.slice(0, 7) : top, group = (k) => (own.includes(k) ? k : 'Other');
+      source = input.map((r) => ({ [x]: r[x], ['\u0000' + group(String(r[props.split] ?? ''))]: agg === 'count' ? 1 : num(r[y]) }));
+      names = (top.length > 8 ? [...own, 'Other'] : own).map((k) => k || 'none'); ys = (top.length > 8 ? [...own, 'Other'] : own).map((k) => '\u0000' + k); if (agg === 'count') how = 'sum';
+    }
+    const rows = type === 'scatter' ? input : combine(source, x, ys, how).rows;
     const nameOf = (y, i) => names[i] || nice(y);
     const show = (v) => (v == null ? '–' : prefix + Number(v).toLocaleString('en-US', { maximumFractionDigits: Math.abs(v) < 10 ? 2 : 1 }) + suffix);
     const compact = (v) => prefix + (Math.abs(v) >= 10000 ? Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(v) : Number(v).toLocaleString('en-US')) + suffix;
@@ -144,11 +152,11 @@
     if (!rows.length) return h('p', { style: { opacity: 0.7 } }, 'No data for this chart.');
     const summary = title || `${nice(type)} chart: ${ys.map(nameOf).join(', ')} by ${nice(x)}`;
     const hidden = { position: 'absolute', width: 1, height: 1, overflow: 'hidden', clipPath: 'inset(50%)', whiteSpace: 'nowrap' };
-    return h('figure', { ref: box, className: props.className, style: { margin: 0, width: '100%', minWidth: 0, position: 'relative', ...props.style } },
+    return h('figure', { ref: box, className: props.className, 'data-s': props['data-s'], 'data-chart': `${type} ${height}`, style: { margin: 0, width: '100%', minWidth: 0, position: 'relative', ...props.style } },
       title && h('figcaption', { style: { fontWeight: 600, marginBottom: 10 } }, title),
       h('div', { style: { position: 'relative', height: Number(height) || 300 } }, h('canvas', { ref: canvas, role: 'img', 'aria-label': summary })),
       rows.length <= 60 && h('table', { style: hidden }, h('caption', null, summary),
-        h('thead', null, h('tr', null, [x, ...ys].map((k) => h('th', { key: k, scope: 'col' }, nice(k))))),
+        h('thead', null, h('tr', null, [nice(x), ...ys.map(nameOf)].map((k) => h('th', { key: k, scope: 'col' }, k)))),
         h('tbody', null, rows.map((r, i) => h('tr', { key: i }, [x, ...ys].map((k) => h('td', { key: k }, String(r[k] ?? ''))))))));
   }
 

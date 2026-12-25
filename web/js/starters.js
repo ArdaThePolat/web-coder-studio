@@ -20,12 +20,16 @@ export const sampleData = {
 };
 
 /** What often comes next: requests this model handles well, and only for what the page does not have yet. */
-export function ideas(html) {
+export function ideas(html, data) {
   const has = (re) => re.test(html), deck = /@page[^{]*\{[^}]*landscape/i.test(html);
   return (deck ? [
     !has(/next steps?/i) && { title: 'Add next steps', ask: 'Add a slide with three next steps before the last slide' },
     { title: 'Shorter headline', ask: 'Make the headline on the first slide shorter and more direct' },
     !has(/source|assumption/i) && { title: 'Add sources', ask: 'Add a slide with the sources and assumptions behind the figures' },
+  ] : data ? [
+    !has(/next step|what to do/i) && { title: 'Add what to do next', ask: 'Add a section with three things to do next, based on the figures' },
+    { title: 'Stronger headline', ask: 'Make the headline say the most important finding' },
+    !has(/how to read|about th(?:is|e) data/i) && { title: 'Explain the data', ask: 'Add a short section that says where the data comes from and what period it covers' },
   ] : [
     !has(/type="email"|contact/i) && { title: 'Add contact details', ask: 'Add a section with contact details: address, phone and email, clearly marked as placeholders' },
     !has(/faq|frequently asked|questions/i) && { title: 'Add questions and answers', ask: 'Add a section with four frequently asked questions and short answers' },

@@ -3,7 +3,7 @@ import { $, h, fill, toast, ago, clock } from './dom.js';
 import { engine, complete, turn, health } from './model.js';
 import * as store from './store.js';
 import { ask as tell, native, setting } from './store.js';
-import { extractHtml, titleOf, components, component, draft, compile, findScript, palette, recolour, repair, culprit, dropOwnParts, rowsFor } from './page.js';
+import { extractHtml, titleOf, components, component, draft, compile, findScript, palette, recolour, repair, culprit, dropOwnParts, rowsFor, sizeIcons } from './page.js';
 import * as P from './prompt.js';
 import { parseTable, describe, decode } from './data.js';
 import * as web from './web.js';
@@ -37,12 +37,13 @@ function save(now, p = S.project) {
   saving.set(p.id, Object.assign([setTimeout(write, 400)], { write }));
 }
 /** Write what is still waiting to be written: the window is closing. */
-const flush = () => { setting.set('showing', ''); return Promise.all([...saving.values()].map((x) => { clearTimeout(x[0]); return x.write(); })); };
+let closing = false;
+const flush = () => { closing = true; setting.set('showing', ''); return Promise.all([...saving.values()].map((x) => { clearTimeout(x[0]); return x.write(); })); };
 /** Code typed in the Code tab and not run yet becomes a version, so that nothing replaces it unseen. */
 const settle = () => { if (code.dirty() && !working()) runCode(); };
 function openProject(p) {
   settle();
-  editing(false); S.project = p; S.target = null; S.problems = []; S.broken = null;
+  editing(false); S.project = p; S.target = S.plot = null; S.problems = []; S.broken = null;
   viewer.clear(); setting.set('last', p.id);
   setMode('build'); drawAll(); showPage(false);
   if (working() && S.job.it.kind === 'new') { cover('writing'); if (S.job.draft && !viewer.show(S.job.draft, p, { quiet: true }).error) cover('draft'); }
@@ -83,7 +84,8 @@ function showPage(keep = true) {
   if (!html) { viewer.clear(); if (!working()) cover('empty'); return; }
   if (S.held) { viewer.clear(); return cover('held'); }
   // a page can keep the whole window from answering. One that did is not opened by itself the next time
-  setting.set('showing', S.project.id); clearTimeout(alive); alive = setTimeout(() => setting.set('showing', ''), 4000);
+  if (!closing) setting.set('showing', S.project.id);
+  clearTimeout(alive); alive = setTimeout(() => setting.set('showing', ''), 4000);
   const out = viewer.show(html, S.project, { keep });
   if (out.error) { viewer.clear(); S.broken = out.error; cover('broken'); } else cover('');
 }
@@ -135,7 +137,7 @@ function problem(text, bad, at) {
 }
 viewer.listen((m) => {
   if (m.studio === 'error') problem(m.at ? `${m.message} (in ${m.at})` : m.message, true, m.at);
-  else if (m.studio === 'missing' && m.what === 'img') problem(`An image did not load: ${m.url}`, false);
+  else if (m.studio === 'missing' && m.what === 'img') problem(`A picture did not load${/^https?:\/\/([^/]+)/.test(m.url) ? ' from ' + new URL(m.url).host : ''}. Press Edit and click it to put in one of yours, or delete it.`, false);
   else if (m.studio === 'missing' && m.what === 'script') problem(`A script did not load: ${m.url}`, true);
   else if (m.studio === 'blocked') problem(`The page wanted to connect to ${/^https?:\/\/([^/]+)/.exec(m.url)?.[1] || 'another place'}. The viewer does not allow that; an exported page does.`, false);
   else if (m.studio === 'size' && m.over > 8) problem(`The page is ${m.over} px wider than this screen, so it scrolls sideways.`, false);
@@ -199,6 +201,7 @@ function applyEdit(f) {
 const act = (what, more = {}) => { const c = S.chosen; if (!c) return; if (what === 'remove') S.chosen = null; applyEdit((code) => hand[what](code, window.Babel, { start: c.s, section: c.component, ...more })); if (what === 'remove') toast('Removed. ⌘Z brings it back'); };
 const restyle = (style) => { if (S.chosen) { Object.assign(S.chosen.style, style.fontSize ? { fontSize: parseFloat(style.fontSize) } : {}); applyEdit((code) => hand.setStyle(code, window.Babel, { start: S.chosen.s, style })); } };
 const hexOf = (css) => { const m = /rgba?\((\d+)[, ]+(\d+)[, ]+(\d+)(?:[,/ ]+([\d.]+))?/.exec(css || ''); return m && m[4] !== '0' ? '#' + [m[1], m[2], m[3]].map((n) => (+n).toString(16).padStart(2, '0')).join('') : '#ffffff'; };
+const NAMES = { h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading', p: 'text', span: 'text', small: 'text', strong: 'text', em: 'text', a: 'link', button: 'button', img: 'picture', li: 'item', ul: 'list', ol: 'list', table: 'table', td: 'cell', th: 'cell', svg: 'drawing', input: 'field', label: 'label' };
 /** Three lines of text, set left, centred or right. */
 function lines(to) { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('width', 15); s.setAttribute('height', 13); s.innerHTML = [15, 9, 12].map((w, i) => `<rect x="${to === 'left' ? 0 : to === 'right' ? 15 - w : (15 - w) / 2}" y="${i * 5}" width="${w}" height="2" fill="currentColor"/>`).join(''); return s; }
 /** The bar above the page with what can be done to the chosen part. */
@@ -210,12 +213,17 @@ function drawHand() {
   const b = (text, title, onclick, more = {}) => h('button', { title, 'aria-label': title, onclick, ...more }, text);
   const tint = (label, key, now) => h('label', { class: 'tint', title: label }, label, h('input', { type: 'color', 'aria-label': label, value: hexOf(now), onchange: (e) => restyle({ [key]: e.target.value }) }));
   const next = { left: 'center', center: 'right', right: 'left', start: 'center', justify: 'left' }[st.textAlign] || 'center';
-  fill(box, h('b', null, (can.whole || c.component || '') + (can.whole ? '' : ` ${c.tag}`)),
+  const set = (name, value) => applyEdit((code) => hand.setAttribute(code, window.Babel, { start: c.s, name, value }));
+  const [type, tall] = (c.chart || '').split(' ');
+  fill(box, h('b', null, say(can.whole || c.component || '') + (can.whole ? '' : c.chart ? ' chart' : ` ${NAMES[c.tag] || ''}`)),
+    c.chart && [h('select', { 'aria-label': 'Kind of chart', onchange: (e) => { c.chart = `${e.target.value} ${tall}`; set('type', e.target.value); } }, [['bar', 'Bars'], ['line', 'Line'], ['area', 'Area'], ['donut', 'Donut'], ['pie', 'Pie']].map(([v, t]) => h('option', { value: v, ...(v === type ? { selected: true } : {}) }, t))),
+      b('Lower', 'Make the chart lower', () => { const n = String(Math.max(160, tall - 60)); c.chart = `${type} ${n}`; set('height', n); }), b('Taller', 'Make the chart taller', () => { const n = String(Math.min(900, +tall + 60)); c.chart = `${type} ${n}`; set('height', n); }),
+      h('label', { class: 'tint', title: 'Colour' }, 'Colour', h('input', { type: 'color', 'aria-label': 'Colour', value: '#257de0', onchange: (e) => set('colors', e.target.value) }))],
     c.tag === 'img' && b('Replace picture', 'Use a picture of your own', () => $('picture').click()),
     c.words && b('Type', 'Type over the words (Enter)', () => viewer.say('type')),
     c.words && [b('A−', 'Smaller text', () => restyle({ fontSize: Math.max(8, Math.round(size / 1.12)) + 'px' })), b('A+', 'Larger text', () => restyle({ fontSize: Math.round(Math.max(size + 1, size * 1.12)) + 'px' })),
       b('B', 'Bold', () => restyle({ fontWeight: st.bold ? 400 : 700 }), { style: 'font-weight:700', 'aria-pressed': !!st.bold }), b(lines(next), `Align ${next}`, () => restyle({ textAlign: next }))],
-    tint('Text', 'color', st.color), tint('Fill', 'backgroundColor', st.background),
+    !c.chart && c.tag !== 'img' && tint('Text', 'color', st.color), !c.chart && c.tag !== 'img' && tint('Fill', 'backgroundColor', st.background),
     h('i'), b('↑', 'Move up (⌥↑)', () => act('move', { by: -1 }), { disabled: !can.up }), b('↓', 'Move down (⌥↓)', () => act('move', { by: 1 }), { disabled: !can.down }),
     b('Copy', 'Put a copy after it (⌘D)', () => act('duplicate'), { disabled: !can.move }), b('Delete', can.why || 'Take it away (⌫)', () => act('remove'), { disabled: !can.remove }),
     h('i'), c.up && b('Wider', 'Choose the part around it', () => viewer.say('wider')), b('Ask', 'Say in words what should change here', () => $('ask').focus()), b('Undo', 'Undo (⌘Z)', undo), h('button', { class: 'go', onclick: () => editing(false) }, 'Done'));
@@ -254,15 +262,17 @@ function keepColours(set) {
 
 // ---------------------------------------------------------------- asking the model
 
+/** A component's name for people: VisitSection → Visit section. */
+const say = (n = '') => { const t = n.replace(/([a-z\d])([A-Z])/g, '$1 $2').toLowerCase(); return t.charAt(0).toUpperCase() + t.slice(1); };
 const ready = () => engine.phase === 'ready' || void toast(engine.phase === 'starting' ? 'The model is still loading.' : 'The model is not running yet.');
 /** Ask for something: now, or after what the model is doing. */
-function submit(text, { project = S.project, mode = S.mode, target = S.target, fresh = false } = {}) {
+function submit(text, { project = S.project, mode = S.mode, target = S.target, fresh = false, plot = S.plot } = {}) {
   text = text.trim();
   if (!text || !ready()) return;
   if (project === S.project) settle();
-  const ask = { id: uid(), project, text, mode, target, fresh, web: setting.get('web', false) };
+  const ask = { id: uid(), project, text, mode, target, fresh, plot, web: setting.get('web', false) };
   if (!ask.web && web.links(text).length) toast('Turn on Web to let it read that link.');
-  if (project === S.project) { editing(false); S.target = null; if ($('ask').value.trim() === text) $('ask').value = ''; grow(); drawChips(); }
+  if (project === S.project) { editing(false); S.target = S.plot = null; if ($('ask').value.trim() === text) $('ask').value = ''; grow(); drawChips(); }
   if (S.job || S.queue.length) { S.queue.push(ask); save(false, project); drawQueue(); return S.job ? undefined : proceed(); }
   run(ask);
 }
@@ -272,12 +282,13 @@ function proceed() {
   const ask = !S.job && S.queue.shift(); drawQueue();
   if (ask) run(ask);
 }
-async function run({ project: p, text, mode, target, fresh, web: online }) {
+async function run({ project: p, text, mode, target, fresh, plot, web: online }) {
   if (p === S.project) { settle(); editing(false); }
-  const me = { role: 'me', text, about: target?.name, mode, web: online };
+  if (p === S.project && S.tab === 'data' && mode === 'build') setTab('preview');
+  const me = { role: 'me', text, about: target?.name, mode, web: online, ...(plot ? { plot } : {}) };
   const it = { role: 'it', mode, steps: [], live: true };
   p.messages.push(me, it);
-  if (!p.title) p.title = text.slice(0, 60);
+  if (!p.named && !page(p)) p.title = text.slice(0, 60);
   const job = S.job = { project: p, stop: new AbortController(), it, drafts: 0, shownAt: 0 };
   // a section that is gone by now is looked for again
   if (target && !component(page(p), target.name)) target = null;
@@ -373,7 +384,7 @@ async function write(job, me) {
   if (working()) cover('writing');
   const extra = withOwn(job.project, await research(job, me));
   const charts = setting.get('charts', true), data = job.project.data;
-  let prompt = `${turn(...P.brief({ text: [me.text, extra.text].filter(Boolean).join('\n\n'), data, style: opt.style, charts, compact: setting.get('compact', false) }))}<think>\n`;
+  let prompt = `${turn(...P.brief({ text: [full(me), extra.text].filter(Boolean).join('\n\n'), data, style: opt.style, charts, compact: setting.get('compact', false) }))}<think>\n`;
   if (opt.thinking) {
     const lead = extra.lead + P.lead({ data });
     // most plans end by themselves before 3,000 tokens; one that does not is going round in circles
@@ -449,11 +460,14 @@ function finish(job, text, label, how) {
   else it.error = html ? 'The page ended before any section was finished. Try again, or ask for a smaller page.' : 'The model answered without a page. Try again, or say what kind of page it should be.';
 }
 function made(job, html, label) {
-  const { it, project: p } = job;
+  const { it, project: p } = job, me = p.messages[p.messages.indexOf(it) - 1];
   html = web.placePhotos(dropOwnParts(html, [...P.partsOf(p.data).names, ...(p.photos?.length ? ['Photo'] : [])], page(p)), p.photos);
+  html = sizeIcons(P.spell(html, full(me || { text: '' }), page(p)));
   // a slip of one character is put right here: the model would copy it
   const fixed = compile(findScript(html)?.code || '', window.Babel).error && repair(html, window.Babel);
   if (fixed) { html = fixed.html; if (fixed.clean) it.note = [it.note, 'A small slip in the code was put right.'].filter(Boolean).join(' '); }
+  if (it.kind === 'new' && !it.note) it.note = Object.keys(p.data).length ? 'The charts and totals come from your data. Read the sentences around them once: the model wrote those.'
+    : 'Names, addresses, prices and dates you did not give are made up. Press Edit and double-click to type in yours.' + (/<form\b/.test(html) ? ' The form on it sends nothing yet.' : '');
   addVersion(html, label, p); it.version = p.versions.at(-1).id;
 }
 
@@ -461,7 +475,7 @@ function made(job, html, label) {
 async function change(job, me, target) {
   const it = job.it, p = job.project, html = page(p), data = p.data, broken = !!compile(findScript(html)?.code || '', window.Babel).error;
   const extra = await research(job, me), own = /photo|picture|image|logo/i.test(me.text) ? withOwn(p, NOTHING).text : '';
-  const wish = [extra.text, own, me.text].filter(Boolean).join('\n\n');
+  const wish = [extra.text.replace('End the page with a small Sources list that links to the ones used.', 'Name the source under the text, with its link.'), own, full(me)].filter(Boolean).join('\n\n');
   let where = target?.name;
   if (!where) {
     it.steps = ['Finding the section']; live();
@@ -488,7 +502,7 @@ async function change(job, me, target) {
   } else {
     it.kind = 'part'; it.steps = [where]; live();
     const old = component(html, where).code, first = old.slice(0, old.indexOf('\n') + 1);
-    const same = (jsx) => jsx.replace(/\s/g, '') === old.replace(/\s/g, '');
+    const same = (jsx) => (/\balt\b|aria|label|title|accessib|screen reader/i.test(me.text) ? jsx.replace(/\s/g, '') === old.replace(/\s/g, '') : P.seen(jsx) === P.seen(old));
     // the markup first; when it stays the same, the change has to be in the CSS. A small model likes to
     // copy everything unchanged: then once more, a little bolder
     for (const temperature of [0.2, 0.7]) {
@@ -496,7 +510,7 @@ async function change(job, me, target) {
         { open: '```jsx\n', first, limit: Math.max(1500, old.length) },
         ([jsx]) => ({ open: `\n\`\`\`\n\n${same(jsx) ? 'The JSX stays the same. The change is made by these CSS rules, with their new values' : 'CSS rules that are new or have new values'} (rules that stay the same are left out):\n\`\`\`css\n`, limit: 1200 }),
       ], temperature);
-      if (got) next = P.applyPart(html, where, got[0], same(got[0]) ? got[1] : P.onlyNew(html, got[1], me.text));
+      if (got) next = P.applyPart(html, where, same(got[0]) ? old : got[0], same(got[0]) ? got[1] : P.onlyNew(html, got[1], me.text));
       if (next && next !== html) break;
     }
   }
@@ -510,14 +524,14 @@ async function change(job, me, target) {
   const before = '<!doctype html>\n<html lang="en">\n';
   const out = await call(job, `${turn(system, user)}<think>\n${lead} ${thought.text.trim()}\n</think>\n\n${before}`, { before, temperature: 0.3, limit: Math.round(html.length / 2), done: (raw) => /<\/html>/i.test(raw) || circles(raw), on: (t) => { const n = components(t); if (n.length) it.steps = n; } });
   const again = extractHtml(out.text);
-  if (again.complete && again.html !== html) return made(job, again.html, me.text);
-  it.note = ''; it.error = 'The model could not make this change. The page is as it was. Point at the part to change, or say it another way.';
+  if (again.complete && P.seen(again.html) !== P.seen(html)) return made(job, again.html, me.text);
+  it.note = ''; it.error = 'The model could not make this change. The page is as it was. Say exactly what should be different, or press Edit and change it yourself.';
 }
 async function answer(job, me) {
   const it = job.it, extra = await research(job, me);
   // whole questions with their answers: one that failed would swap who said what
   const past = job.project.messages.slice(0, -2).flatMap((m, i, all) => (m.role === 'it' && m.mode === 'ask' && m.text && !m.error ? [[all[i - 1].text, m.text]] : [])).slice(-3).flat();
-  await call(job, turn(P.askSystem(page(job.project), job.project.data), ...past, [extra.text, me.text].filter(Boolean).join('\n\n')) + '<think>\n\n</think>\n\n', { limit: 1200, on: (t) => { it.text = t; } });
+  await call(job, turn(P.askSystem(page(job.project), job.project.data), ...past, [extra.text, me.text].filter(Boolean).join('\n\n')) + P.ANSWER, { limit: 500, temperature: 0.3, on: (t) => { it.text = t.trimStart().replace(/^\p{Ll}/u, (c) => c.toUpperCase()); } });
 }
 function busy(on) { drawSend(); drawVersions(); if (native) tell('busy', { on }); }
 
@@ -533,11 +547,11 @@ function reply(m) {
     const stage = m.live ? m.looking || (m.reading !== undefined && m.reading < 1 ? `Reading the request, ${Math.round(m.reading * 100)}%` : m.kind === 'part' ? 'Changing one section' : m.kind === 'add' ? 'Adding a section' : m.kind === 'look' ? 'Changing the look' : m.kind === 'whole' ? 'Writing the whole page again' : m.steps.length ? 'Writing the page' : 'Planning the page') : '';
     fill(el,
       stage && h('div', null, stage),
-      m.think && h('details', { open: m.live && (m.open ?? !m.steps.length) }, h('summary', null, m.live && !m.steps.length ? 'What it is thinking' : 'What it was thinking'), h('pre', null, m.think)),
-      m.live && m.steps.length > 0 && h('ul', { class: 'steps' }, m.steps.map((s, i) => h('li', { class: i === m.steps.length - 1 ? 'now' : '' }, s))),
+      m.think && h('details', { open: m.live && !!m.open }, h('summary', null, 'Its plan'), h('pre', null, m.think)),
+      m.live && m.steps.length > 0 && h('ul', { class: 'steps' }, m.steps.filter((s, i, all) => i === all.length - 1 || !/Icon$/.test(s)).map(say).map((s, i, all) => h('li', { class: i === all.length - 1 ? 'now' : '' }, s))),
       !m.live && v >= 0 && m.version && h('div', { class: 'made' },
-        h('span', null, m.kind === 'part' ? `Changed ${m.steps[0]}.` : m.kind === 'add' ? `Added ${m.steps[0]}.` : m.kind === 'look' ? 'Changed the styles.' : m.kind === 'whole' ? 'Changed the page.' : `Made a page with ${m.steps.length} parts.`),
-        v !== S.project.current ? h('button', { onclick: () => goVersion(v) }, `Show version ${v + 1}`) : h('span', { class: 'soft' }, `Version ${v + 1}`)));
+        h('span', null, m.kind === 'part' ? `Changed “${say(m.steps[0])}”.` : m.kind === 'add' ? `Added “${say(m.steps[0])}”.` : m.kind === 'look' ? 'Changed the styles.' : m.kind === 'whole' ? 'Changed the page.' : `Made a page with ${m.steps.filter((s) => !/Icon$/.test(s)).length} parts.`),
+        v !== S.project.current ? h('button', { onclick: () => goVersion(v) }, `Show version ${v + 1}`) : [h('span', { class: 'soft' }, `Version ${v + 1}`), v > 0 && m.kind !== 'new' && h('button', { title: `Back to version ${v}. This one is kept`, onclick: () => goVersion(v - 1) }, 'Undo this')]));
   }
   if (m.web) {
     const all = [...m.web.sources, ...m.web.photos], n = (x, w) => (x ? `${x} ${w}${x === 1 ? '' : 's'}` : '');
@@ -547,15 +561,15 @@ function reply(m) {
   if (m.note) el.append(h('p', { class: 'soft' }, m.note));
   if (m.error) el.append(h('p', { class: 'oops' }, m.error));
   if ((m.error || m.cut) && !m.live) el.append(h('div', { class: 'plain' }, h('button', { onclick: () => again(m) }, 'Try again')));
-  if (!m.live && !S.job && m === S.project.messages.at(-1) && m.version && !m.error) el.append(h('div', { class: 'ideas' }, ideas(page()).map((x) => h('button', { type: 'button', onclick: () => { setMode('build'); $('ask').value = x.ask; grow(); drawSend(); $('ask').focus(); } }, x.title))));
-  if (m.tokens) el.append(h('div', { class: 'meta num' }, `${clock(m.seconds || 0)}, ${fmt(m.tokens)} tokens${m.speed ? `, ${fmt(m.speed)} a second` : ''}`));
+  if (!m.live && !S.job && m === S.project.messages.at(-1) && m.version && !m.error) el.append(h('div', { class: 'ideas' }, ideas(page(), Object.keys(S.project.data).length > 0).map((x) => h('button', { type: 'button', onclick: () => { setMode('build'); $('ask').value = x.ask; grow(); drawSend(); $('ask').focus(); } }, x.title))));
+  if (m.tokens) el.append(h('div', { class: 'meta num', title: `${fmt(m.tokens)} tokens${m.speed ? `, ${fmt(m.speed)} a second` : ''}` }, clock(m.seconds || 0)));
   return el;
 }
 function again(m) {
   if (!ready()) return;
   const list = S.project.messages, me = list[list.indexOf(m) - 1];
   list.splice(list.indexOf(m) - 1, 2);
-  drawMessages(false); submit(me.text, { mode: me.mode, fresh: m.kind === 'new', target: me.about ? { name: me.about, tag: '', classes: [], text: '' } : null });
+  drawMessages(false); submit(me.text, { mode: me.mode, plot: me.plot, fresh: m.kind === 'new', target: me.about ? { name: me.about, tag: '', classes: [], text: '' } : null });
 }
 /** Paragraphs, lists, bold and code: all an answer needs. */
 function prose(text) {
@@ -572,7 +586,7 @@ function prose(text) {
 function drawMessages(down = true) {
   const box = $('messages'), list = S.project.messages;
   if (!list.length) return fill(box, starter());
-  fill(box, list.map((m) => (m.role === 'me' ? h('div', { class: 'me' }, m.about && h('span', { class: 'about' }, m.about), m.text) : reply(m))));
+  fill(box, list.map((m) => (m.role === 'me' ? h('div', { class: 'me' }, m.about && h('span', { class: 'about' }, say(m.about)), m.text, m.plot && h('span', { class: 'about' }, m.plot.words)) : reply(m))));
   if (down) box.scrollTop = box.scrollHeight;
 }
 let frame = 0;
@@ -590,20 +604,22 @@ function live() {
     const pre = next.querySelector('details[open] pre'); if (pre) pre.scrollTop = pre.scrollHeight;
     if (low) box.scrollTop = box.scrollHeight;
     const c = $('cover-text'), time = $('cover-time');
-    // a whole page with its plan is 15,000 to 20,000 tokens
-    if (time && it.tokens > 200) time.textContent = it.tokens < 16000 ? `Usually about ${Math.ceil(((setting.get('compact', false) ? 12000 : 19000) - Math.min(it.tokens, 11000)) / it.speed / 60)} more minutes at this speed` : '';
-    if (c) c.textContent = !it.steps.length ? 'Planning the page' : S.job.drafts ? `Draft, ${it.steps.length - 1} parts so far` : it.steps.length === 1 ? 'Writing the styles' : 'Writing ' + it.steps.at(-1);
+    // a whole page with its plan was 10,500 to 21,000 tokens
+    if (time && it.tokens > 200) { const left = (all) => Math.ceil((all - it.tokens) / it.speed / 60); time.textContent = it.tokens < 9500 ? `Usually ${left(10500)} to ${left(21000)} more minutes. You can go on working elsewhere` : it.tokens < 20000 ? `Up to ${left(21000)} more minutes` : ''; }
+    if (c) c.textContent = !it.steps.length ? 'Planning the page' : S.job.drafts ? `Draft, ${it.steps.length - 1} parts so far` : it.steps.length === 1 ? 'Writing the styles' : 'Writing ' + say(it.steps.at(-1)).toLowerCase();
   }, 120);
 }
 function starter() {
   return h('div', { class: 'start' }, h('h1', null, 'Describe a page. The model on this computer writes it.'),
-    h('p', null, 'Websites, slide decks and infographics work best. Say who it is for, what it must contain and what it should help them do. Write in English: the model was trained on English pages.'),
+    h('p', null, 'Websites, slide decks and infographics work best. Say who it is for, what it must contain and what it should help them do. Write in English: the model was trained on English pages. A new page takes 5 to 12 minutes, a change to one part less than one.'),
     STARTERS.map((s) => h('button', { class: 'brief', onclick: () => { if (s.data) { S.project.data[s.data] ??= table(sampleData[s.data]()); drawChips(); drawData(); } $('ask').value = s.brief; grow(); $('ask').focus(); } }, h('b', null, s.title), h('span', null, s.brief))));
 }
 
 // ---------------------------------------------------------------- composer
 
 const table = ({ name, file, rows }) => ({ name, file, rows, columns: describe(rows) });
+/** A chart from the Data tab that goes with the next request: said in words, sent as code. */
+const full = (me) => (me.plot ? `${me.text}\nInclude this chart: ${me.plot.jsx}` : me.text);
 function setMode(m) {
   S.mode = m;
   document.querySelectorAll('[data-mode]').forEach((b) => b.setAttribute('aria-checked', b.dataset.mode === m));
@@ -614,10 +630,11 @@ function drawSend() {
   b.textContent = stop ? 'Stop' : S.job ? 'Queue' : S.mode === 'ask' ? 'Ask' : page() ? 'Change' : 'Build';
   b.title = S.job && typed ? 'Do this after what the model is doing now' : '';
   b.classList.toggle('stop', stop); b.classList.toggle('go', !stop);
-  $('ask').placeholder = S.mode === 'ask' ? 'Ask for ideas, wording or a second opinion' : S.target ? `What should change in ${S.target.name}?` : S.job ? 'Type the next request: it waits for its turn' : page() ? 'Describe a change, or press Edit and click a part of the page' : 'Describe the page you want';
+  $('ask').placeholder = S.mode === 'ask' ? 'Ask for ideas, wording or a second opinion' : S.target ? `What should change in “${say(S.target.name)}”?` : S.job ? 'Type the next request: it waits for its turn' : page() ? 'Describe a change, or press Edit and click a part of the page' : 'Describe the page you want';
 }
 function drawChips() {
-  fill($('chips'), S.target && h('span', { class: 'chip target' }, h('span', null, S.target.name + (S.target.text ? `: ${S.target.text.slice(0, 34)}` : '')), h('button', { type: 'button', 'aria-label': 'Change the whole page instead', onclick: () => { S.target = null; if (S.editing) editing(true); drawChips(); } }, '×')),
+  fill($('chips'), S.target && h('span', { class: 'chip target' }, h('span', null, say(S.target.name) + (S.target.text ? `: ${S.target.text.slice(0, 34)}` : '')), h('button', { type: 'button', 'aria-label': 'Change the whole page instead', onclick: () => { S.target = null; if (S.editing) editing(true); drawChips(); } }, '×')),
+    S.plot && h('span', { class: 'chip' }, h('span', null, S.plot.words), h('button', { type: 'button', 'aria-label': 'Leave this chart out', onclick: () => { S.plot = null; drawChips(); } }, '×')),
     Object.values(S.project.data).map((t) => h('span', { class: 'chip' }, h('span', null, `${t.file}, ${t.rows.length} rows`), h('button', { type: 'button', 'aria-label': 'Remove ' + t.file, onclick: (e) => removeTable(t, e.currentTarget) }, '×'))),
     (S.project.photos || []).filter((x) => x.own).map((x) => h('span', { class: 'chip' }, h('img', { src: S.project.images[x.url], alt: '' }), h('span', null, x.title))));
   drawSend();
@@ -638,10 +655,11 @@ async function attach(files) {
       // the same file again is its newer version; another file of that name is another table
       const same = Object.values(all).find((x) => x.file === t.file); let n = 1;
       if (same) Object.assign(t, { name: same.name, own: same.own }); else { const name = t.name; while (all[t.name]) t.name = `${name}_${++n}`; }
-      all[t.name] = t; P.name(Object.values(all)); toast(`${f.name}: ${t.rows.length} rows, ${t.columns.length} columns${same ? ', in place of the earlier ones' : ''}`);
+      all[t.name] = t; P.name(Object.values(all)); toast(`${f.name}: ${t.rows.length} rows, ${t.columns.length} columns${same ? ', in place of the earlier ones' : ''}${t.left ? '. ' + t.left : ''}`);
+      if (!S.project.title) S.project.title = f.name.replace(/\.\w+$/, '');
     } catch (e) { toast(`${f.name} could not be read: ${e.message}`, true); }
   }
-  save(); drawChips(); drawData();
+  save(); drawTitle(); drawChips(); drawData();
 }
 
 /** A picture of the person's own, made small enough to travel inside the page. Resolves to its short name. */
@@ -671,20 +689,27 @@ function drawData() {
   }
   const pick = (label, key, options) => h('label', null, label, h('select', { onchange: (e) => { plot[key] = e.target.value; drawData(); } }, options.map(([v, text]) => h('option', { value: v, ...(plot[key] === v ? { selected: true } : {}) }, text))));
   const nums = t.columns.filter((c) => c.type === 'number').map((c) => [c.key, c.key]), cols = t.columns.map((c) => [c.key, c.key]);
+  const texts = t.columns.filter((c) => c.type !== 'number' && c.key !== plot.x && c.distinct > 1 && c.distinct <= 40).map((c) => [c.key, c.key]), can = texts.length > 0 && !['pie', 'donut', 'scatter'].includes(plot.type) && !(plot.y2 && plot.y2 !== plot.y);
+  if (!can || !texts.some(([k]) => k === plot.split)) plot.split = '';
+  // scatter needs a number across; the other kinds get their column back
+  if (plot.type !== 'scatter' && plot.was) { plot.x = plot.was; plot.was = ''; }
+  if (plot.type === 'scatter' && nums.length && !nums.some(([k]) => k === plot.x)) plot.was = plot.x, plot.x = (nums.find(([k]) => k !== plot.y) || nums[0])[0];
   const y = plot.y2 && plot.y2 !== plot.y && !['pie', 'donut'].includes(plot.type) ? [plot.y, plot.y2] : plot.y;
-  const props = { type: plot.type, x: plot.x, y, ...(plot.type !== 'scatter' && plot.agg !== 'sum' ? { agg: plot.agg } : {}), ...(plot.stacked && Array.isArray(y) ? { stacked: true } : {}), ...(plot.horizontal && plot.type === 'bar' ? { horizontal: true } : {}) };
-  const jsx = `<DataChart type="${plot.type}" data={DATA.${t.name}} x=${JSON.stringify(plot.x)} y=${Array.isArray(y) ? `{${JSON.stringify(y)}}` : JSON.stringify(y)}${props.agg ? ` agg="${props.agg}"` : ''}${props.stacked ? ' stacked' : ''}${props.horizontal ? ' horizontal' : ''} />`;
+  const props = { type: plot.type, x: plot.x, y, ...(plot.type !== 'scatter' && plot.agg !== 'sum' ? { agg: plot.agg } : {}), ...(plot.split ? { split: plot.split } : {}), ...(plot.stacked && (plot.split || Array.isArray(y)) ? { stacked: true } : {}), ...(plot.horizontal && plot.type === 'bar' ? { horizontal: true } : {}) };
+  const jsx = `<DataChart type="${plot.type}" data={DATA.${t.name}} x={${JSON.stringify(plot.x)}} y={${JSON.stringify(y)}}${props.agg ? ` agg="${props.agg}"` : ''}${props.split ? ` split={${JSON.stringify(props.split)}}` : ''}${props.stacked ? ' stacked' : ''}${props.horizontal ? ' horizontal' : ''} />`;
+  const list = [y].flat().join(' and ');
   const chart = h('div', { style: 'min-height:320px;min-width:0' });
   const groups = t.columns.find((c) => c.key === plot.x)?.distinct;
   fill(box,
     h('div', { class: 'head' }, all.length > 1 ? h('select', { 'aria-label': 'Table', onchange: (e) => { plot = { want: e.target.value }; drawData(); } }, all.map((a) => h('option', { value: a.name, ...(a === t ? { selected: true } : {}) }, a.file))) : h('h2', null, t.file), h('span', { class: 'soft num' }, `${fmt(t.rows.length)} rows, ${t.columns.length} columns`), h('span', { class: 'space' }), h('button', { class: 'b', onclick: () => $('file').click() }, 'Attach more')),
     h('div', { class: 'plot' }, h('div', { class: 'form' },
       pick('Chart', 'type', [['bar', 'Bars'], ['line', 'Line'], ['area', 'Area'], ['donut', 'Donut'], ['pie', 'Pie'], ['scatter', 'Scatter'], ['radar', 'Radar']]),
-      pick(plot.type === 'scatter' ? 'Across' : 'By', 'x', cols), pick('Show', 'y', nums.length ? nums : cols), nums.length > 1 && pick('And', 'y2', [['', 'nothing else'], ...nums]),
+      pick(plot.type === 'scatter' ? 'Across' : 'By', 'x', plot.type === 'scatter' && nums.length ? nums : cols), pick('Show', 'y', nums.length ? nums : cols), nums.length > 1 && pick('And', 'y2', [['', 'nothing else'], ...nums]),
+      can && pick('Split by', 'split', [['', 'nothing'], ...texts]),
       plot.type !== 'scatter' && pick('As', 'agg', [['sum', 'total'], ['mean', 'average'], ['count', 'number of rows']]),
-      Array.isArray(y) && ['bar', 'area'].includes(plot.type) && h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!plot.stacked, onchange: (e) => { plot.stacked = e.target.checked; drawData(); } }), 'Stacked'),
+      (plot.split || Array.isArray(y)) && ['bar', 'area'].includes(plot.type) && h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!plot.stacked, onchange: (e) => { plot.stacked = e.target.checked; drawData(); } }), 'Stacked'),
       plot.type === 'bar' && h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!plot.horizontal, onchange: (e) => { plot.horizontal = e.target.checked; drawData(); } }), 'Horizontal'),
-      h('button', { class: 'go', onclick: () => { S.target = null; setMode('build'); $('ask').value = page() ? `Add this chart to the page, with a short heading that says what it shows: ${jsx}` : `Make a one-page report on ${t.file}. Include this chart: ${jsx}`; grow(); drawChips(); $('ask').focus(); } }, page() ? 'Add to the page' : 'Start a page with it'),
+      h('button', { class: 'go', onclick: () => { S.target = null; setMode('build'); S.plot = { jsx, words: `Chart: ${plot.agg === 'count' ? 'rows' : list} by ${plot.x}${plot.split ? ` and ${plot.split}` : ''}` }; $('ask').value = page() ? 'Add this chart to the page, with a short heading that says what it shows' : `Make a one-page report on ${t.file}`; grow(); drawChips(); $('ask').focus(); } }, page() ? 'Add to the page' : 'Start a page with it'),
       h('button', { class: 'b', onclick: () => copy(jsx, 'Chart code copied') }, 'Copy chart code')), chart),
     groups > 40 && plot.type !== 'line' && plot.type !== 'area' && h('p', { class: 'soft', style: 'margin:0' }, `"${plot.x}" has ${groups} different values. A column with fewer reads better.`),
     h('div', { class: 'grid' }, h('table', null, h('thead', null, h('tr', null, t.columns.map((c) => h('th', { class: c.type === 'number' ? 'r' : '', scope: 'col' }, c.key, h('small', null, c.type === 'number' ? `${fmt(c.min)} to ${fmt(c.max)}` : `${c.distinct} different`))))),
@@ -696,7 +721,7 @@ let root;
 
 // ---------------------------------------------------------------- code tab
 
-code.changed((d) => { $('code-run').hidden = $('code-revert').hidden = !d; $('code-note').textContent = d ? 'Not in the preview yet' : page() ? '' : 'The source appears here when there is a page.'; });
+code.changed((d) => { $('code-run').hidden = $('code-revert').hidden = !d; $('code-note').textContent = d ? 'Not in the preview yet' : working() ? 'Being written now' : page() ? '' : 'The source appears here when there is a page.'; });
 function runCode() {
   if (working()) return toast('Wait until the model has finished with this page.');
   const html = code.value(); if (html === page()) return;
@@ -865,6 +890,6 @@ if (native) { viewer.runsInApp(); setEngine(await tell('engine')); } else {
 }
 S.held = setting.get('showing', '') === S.project.id;
 drawAll(); showPage(false); setMode('build'); drawEngine();
-addEventListener('pagehide', flush);
+addEventListener('pagehide', flush); addEventListener('pageshow', () => { closing = false; });
 if (!native) addEventListener('beforeunload', (e) => { if (S.job) e.preventDefault(); });
 $('ask').focus();

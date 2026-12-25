@@ -13,15 +13,17 @@ export function decode(bytes) {
 }
 
 export function parseTable(text, file = 'data.csv') {
+  if (/^PK[\x03\x05]/.test(text) || /\.(xlsx?|numbers|ods)$/i.test(file)) throw new Error('it is a spreadsheet file. In Excel or Numbers save or export it as CSV, and attach that');
   text = text.replace(/^\uFEFF/, '');
   const name = slug(file.replace(/\.[^.]+$/, ''));
-  let rows;
+  let rows, left = '';
   if (/^\s*[[{]/.test(text) && !/\.(csv|tsv)$/i.test(file)) rows = fromJson(text);
-  else rows = fromDelimited(text);
+  else [rows, left] = fromDelimited(text);
   if (!rows.length) throw new Error('No rows found in ' + file);
   if (rows.length * Object.keys(rows[0]).length > MOST) throw new Error(`it has ${rows.length.toLocaleString('en-US')} rows of ${Object.keys(rows[0]).length} columns, more than a page can carry. Attach a smaller extract`);
-  return { name, file, rows, columns: describe(rows) };
+  return { name, file, rows, columns: describe(rows), ...(left ? { left: `Its last line, “${left}”, was left out` } : {}) };
 }
+const TOTAL = /^(?:(?:grand |sub ?)?totals?|(?:genel )?toplam|gesamt|summe|total g[eé]n[eé]ral|totale|итого)\b\s*:?$/i;
 
 /** Letters without their marks: Satış → Satis. */
 export const plainLetters = (s) => s.replace(/ı/g, 'i').replace(/ß/g, 'ss').replace(/[øØ]/g, 'o').replace(/[łŁ]/g, 'l').normalize('NFKD').replace(/\p{M}/gu, '');
@@ -47,13 +49,21 @@ function fromDelimited(text) {
     else cell += c;
   }
   if (cell !== '' || row.length) { row.push(cell); cells.push(row); }
-  const full = cells.filter((r) => r.some((x) => x.trim() !== ''));
-  if (full.length < 2) return [];
+  let full = cells.filter((r) => r.some((x) => x.trim() !== ''));
+  if (full.length < 2) return [[], ''];
+  // lines above the headings, such as the name of a report, are not the headings
+  const filled = (r) => r.filter((x) => x.trim() !== '').length, wide = Math.max(...full.slice(0, 20).map(filled)), top = full.findIndex((r) => filled(r) > wide / 2);
+  if (wide > 2 && top > 0) full = full.slice(top);
+  // columns that are empty all the way down come from separators at the ends of the lines
+  const used = full[0].map((_, i) => full.some((r) => (r[i] ?? '').trim() !== ''));
+  full = full.map((r) => r.filter((_, i) => used[i] ?? true));
   const seen = {};
   const head = full[0].map((k, i) => { k = k.trim() || 'column ' + (i + 1); seen[k] = (seen[k] || 0) + 1; return seen[k] > 1 ? `${k} ${seen[k]}` : k; });
-  const body = full.slice(1);
+  const body = full.slice(1), last = body.length > 2 ? body.at(-1).map((x) => x.trim()).find(Boolean) : '', left = TOTAL.test(last) ? last : '';
+  // a last line of totals would count everything twice
+  if (left) body.pop();
   const read = head.map((_, i) => reader(body.map((r) => (r[i] ?? '').trim()), sep));
-  return body.map((r) => Object.fromEntries(head.map((k, i) => [k, read[i]((r[i] ?? '').trim())])));
+  return [body.map((r) => Object.fromEntries(head.map((k, i) => [k, read[i]((r[i] ?? '').trim())]))), left];
 }
 
 /** How one column's text becomes values: numbers only when every filled cell is one. */

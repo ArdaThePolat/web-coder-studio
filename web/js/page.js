@@ -248,6 +248,10 @@ export function dropOwnParts(html, names = [], before = '') {
   return html;
 }
 
+/** An icon drawn without a size fills the button it is in. This gives it the size of the words, and any rule of the page wins over it. */
+const ICONS = ':where(button, [role=button], a[class*="btn"], a[class*="button"], a[class*="cta"]) :where(svg:not([width])) { width: 1.15em; height: 1.15em; flex: none; }';
+export const sizeIcons = (html) => (/<svg(?![^>]*\swidth=)/.test(html) && !html.includes(ICONS) ? html.replace(/<style[^>]*>\n?/i, (s) => `${s}    ${ICONS}\n`) : html);
+
 /** Names of the page's top-level components. */
 export function components(html) {
   const s = findScript(html);
