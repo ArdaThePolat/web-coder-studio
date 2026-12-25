@@ -57,6 +57,15 @@ export function setText(code, Babel, { start, was, now, nth = 0, of = 1 }) {
   const said = el.node.children.filter((c) => c.type === 'JSXExpressionContainer').map((c) => c.expression);
   const inside = all.strings.filter(({ node }) => node.value.replace(/\s+/g, ' ').trim() === was && said.some((e) => node.start >= e.start && node.end <= e.end));
   if (inside.length === 1) return put(code, inside[0].node.start, inside[0].node.end, asString(now, code.slice(inside[0].node.start)));
+  // a value that is shown in other places too keeps its words there: here they are written out
+  for (const c of of > 1 ? [] : el.node.children) {
+    const e = c.type === 'JSXExpressionContainer' ? c.expression : null, name = e?.type === 'Identifier' ? e.name : e?.type === 'MemberExpression' && !e.computed && e.object.type === 'Identifier' ? e.object.name : '';
+    const b = name ? el.path.scope.getBinding(name) : null, init = b?.path?.node.init;
+    if (!init || (e.type === 'Identifier' ? init.type !== 'StringLiteral' : init.type !== 'ObjectExpression')) continue;
+    const value = e.type === 'Identifier' ? init : init.properties.find((p) => (p.key?.name ?? p.key?.value) === e.property.name)?.value;
+    const uses = b.referencePaths.filter((p) => e.type === 'Identifier' || (p.parent.type === 'MemberExpression' && (p.parent.computed || p.parent.property.name === e.property.name)) || p.parent.type !== 'MemberExpression').length;
+    if (value?.type === 'StringLiteral' && value.value.replace(/\s+/g, ' ').trim() === was && uses > 1) return put(code, c.start, c.end, asJsx(now));
+  }
   const keys = new Set(said.map((e) => (e.type === 'MemberExpression' || e.type === 'OptionalMemberExpression') && !e.computed ? e.property.name : '').filter(Boolean));
   const same = all.strings.filter(({ node, parent }) => node.value.replace(/\s+/g, ' ').trim() === was && parent.type !== 'JSXAttribute' && !(parent.type === 'ObjectProperty' && parent.key === node));
   const named = same.filter(({ parent }) => parent.type === 'ObjectProperty' && keys.has(parent.key.name ?? parent.key.value));
@@ -115,19 +124,76 @@ const real = (c) => !(c.type === 'JSXText' && !c.value.trim()) && !(c.type === '
 /** From the line break before an element to its end: what goes when it goes. */
 const span = (code, n) => { const m = /\n[ \t]*$/.exec(code.slice(0, n.start)); return [m ? m.index : n.start, n.end]; };
 
+/** Whether a list in the code is only ever read as a whole: sorted in place, or read by number, its entries have other places than they seem to. */
+const steady = (b) => b.constant && b.referencePaths.every(({ parent, node, parentPath }) => (parent.type === 'MemberExpression' && parent.object === node
+  ? !parent.computed && /^(?:map|filter|slice|concat|length|find|some|every|reduce|forEach|flatMap|includes|join)$/.test(parent.property.name)
+  : !(parent.type === 'VariableDeclarator' && parent.id.type !== 'Identifier') && !parentPath.isAssignmentExpression()));
 /**
- * The list an element is one of, when the page draws it from an array written in the code:
+ * The list an element belongs to, when the page draws it from an array written in the code:
  * list.map((x) => <li>…</li>). `of` is how many the page shows: with another number something was
- * filtered, and which entry is which cannot be told.
+ * filtered, and which entry is which cannot be told. { list, param, own }: own when the element is
+ * the whole of what an entry draws.
  */
-function entries(el, of) {
+function around(el, of) {
   if (!el || of < 2) return null;
-  const up = el.up, call = up.find((n) => n.type === 'CallExpression'), f = up[0]?.type === 'ArrowFunctionExpression' ? up[0] : up[0]?.type === 'ReturnStatement' ? up[2] : null;
-  if (!call || !f || call.arguments[0] !== f || call.callee.property?.name !== 'map') return null;
+  const up = el.up, at = up.findIndex((n) => /Function/.test(n.type)), f = up[at], call = up[at + 1];
+  if (f?.type !== 'ArrowFunctionExpression' || call?.type !== 'CallExpression' || call.arguments[0] !== f || call.callee.property?.name !== 'map') return null;
   let list = call.callee.object;
-  if (list.type === 'Identifier') { const b = el.path.scope.getBinding(list.name); list = b?.constant ? b.path.node.init : null; }
-  return list?.type === 'ArrayExpression' && list.elements.length === of && list.elements.every((e) => e && e.type !== 'SpreadElement') ? list.elements : null;
+  if (list.type === 'Identifier') { const b = el.path.scope.getBinding(list.name); list = b && steady(b) && b.path.node.id?.type === 'Identifier' ? b.path.node.init : null; }
+  if (list?.type !== 'ArrayExpression' || list.elements.length !== of || !list.elements.every((e) => e && e.type !== 'SpreadElement')) return null;
+  return { list: list.elements, param: f.params[0], own: up[0] === f || (up[0].type === 'ReturnStatement' && up[2] === f) };
 }
+const entries = (el, of) => { const a = around(el, of); return a?.own ? a.list : null; };
+/** What an entry says, to find it again when the list has changed; '' when one entry cannot be told from the others. */
+export function entryOf(code, Babel, { start, nth, of }) {
+  const a = around(at(read(code, Babel), start), of), e = a?.list[nth];
+  return e && /^(?:Identifier|ObjectPattern)$/.test(a.param?.type) && (e.type === 'ObjectExpression' ? a.param.type === 'Identifier' || !a.param.properties.some((p) => p.type === 'RestElement') : /^(?:String|Numeric)Literal$/.test(e.type) && a.param.type === 'Identifier') ? code.slice(e.start, e.end) : '';
+}
+export const placeOf = (code, Babel, { start, of, entry }) => around(at(read(code, Babel), start), of)?.list.findIndex((e) => code.slice(e.start, e.end) === entry) ?? -1;
+/**
+ * A class for one of several alike. It is noted in that one's own entry (look: "edit-1"), so it goes
+ * where the entry goes; the element takes it from there.
+ */
+export function markOne(code, Babel, { start, nth, of, name }) {
+  const el = at(read(code, Babel), start), a = around(el, of), e = a?.list[nth];
+  if (!e || !entryOf(code, Babel, { start, nth, of })) return NO('These are drawn by the same line of the page, so they can only be changed together.');
+  const edits = [], open = el.node.openingElement, cls = open.attributes.find((x) => x.type === 'JSXAttribute' && x.name.name === 'className');
+  let from;
+  if (e.type === 'ObjectExpression') {
+    const has = e.properties.find((p) => p.key?.name === 'look');
+    if (has && has.value.type !== 'StringLiteral') return NO('This entry cannot be marked.');
+    if (has) edits.push([has.value.end - 1, has.value.end - 1, ' ' + name]); else edits.push([e.start + 1, e.start + 1, ` look: "${name}",`]);
+    if (a.param.type === 'Identifier') from = `${a.param.name}.look`;
+    else { from = 'look'; if (!a.param.properties.some((p) => p.key?.name === 'look')) edits.push([a.param.start + 1, a.param.start + 1, ' look,']); }
+    from = `(${from} || "")`;
+  } else from = `(${a.param.name} === ${code.slice(e.start, e.end)} ? "${name}" : "")`;
+  const v = cls?.value, now = v && code.slice(v.type === 'StringLiteral' ? v.start : v.expression.start, v.type === 'StringLiteral' ? v.end : v.expression.end);
+  if (!now?.includes(from)) edits.push(cls ? [v.start, v.end, `{${v.type === 'StringLiteral' ? JSON.stringify(v.value + ' ') : `(${now}) + " "`} + ${from}}`] : [open.name.end, open.name.end, ` className={${from}}`]);
+  let moved = 0; for (const [x, , t] of edits) if (x < start) moved += t.length;
+  for (const [x, y, t] of edits.sort((p, q) => q[0] - p[0])) code = code.slice(0, x) + t + code.slice(y);
+  return { code, start: start + moved };
+}
+/** Where a place in the code is after an edit that left what is before and after it alone. -1 inside of what was changed. */
+export function follow(before, after, start) {
+  let i = 0, j = 0; const most = Math.min(before.length, after.length);
+  while (i < most && before[i] === after[i]) i++;
+  while (j < most - i && before.at(-1 - j) === after.at(-1 - j)) j++;
+  return start < i ? start : start >= before.length - j ? start + after.length - before.length : -1;
+}
+/** The one element a component draws as its outermost; -1 when there are several, or none of its own. */
+export function rootOf(code, Babel, name) {
+  const all = read(code, Babel).elements.filter((e) => (e.parent.type === 'ReturnStatement' || e.parent.type === 'ArrowFunctionExpression') && (() => { const f = e.up.findIndex((n) => /Function/.test(n.type)), n = e.up[f]; return (n?.id?.name ?? e.up[f + 1]?.id?.name) === name; })());
+  return all.length === 1 && HOST(all[0].node) ? all[0].node.openingElement.start : -1;
+}
+/** Where the words of an element come from: 'own' in its code, 'data' from a list or a value, 'both'. */
+export function wordsFrom(code, Babel, start) {
+  const el = at(read(code, Babel), start); if (!el) return '';
+  const own = el.node.children.some((c) => c.type === 'JSXText' && c.value.trim()), data = el.node.children.some((c) => c.type === 'JSXExpressionContainer' && !/^(?:JSXEmptyExpression|StringLiteral)$/.test(c.expression.type));
+  return own && data ? 'both' : own ? 'own' : data ? 'data' : el.node.children.some((c) => c.type === 'JSXExpressionContainer') ? 'own' : '';
+}
+/** The styles set on the element itself: ['color', …]. */
+export const styled = (code, Babel, start) => at(read(code, Babel), start)?.node.openingElement.attributes.find((a) => a.name?.name === 'style')?.value?.expression?.properties?.map((p) => p.key?.name ?? p.key?.value).filter(Boolean) || [];
+
 /** The entries in another order, each with its own text; what stands between them stays. */
 const reorder = (code, list, order) => { let out = code.slice(0, list[0].start); list.forEach((e, i) => { const n = list[order[i]]; out += code.slice(n.start, n.end) + (i < list.length - 1 ? code.slice(e.end, list[i + 1].start) : ''); }); return out + code.slice(list.at(-1).end); };
 
@@ -186,7 +252,8 @@ export function moveTo(code, Babel, { start, section, nth = 0, of = 1, to, side 
   const root = p.el !== a, uses = all.elements.filter(({ node }) => node.openingElement.name.name === to.section);
   const q = root ? (uses.length === 1 && ['JSXElement', 'JSXFragment'].includes(uses[0].parent.type) ? { el: uses[0] } : NO('It cannot go there.')) : piece(all, to.start, to.section);
   if (q.error || q.stands || (!root && q.el !== b)) return NO('It cannot go there.');
-  const x = p.el.node, y = q.el.node;
+  const x = p.el.node, y = q.el.node, home = (e) => e.up.find((n) => /Function/.test(n.type));
+  if ((of > 1 || to.of > 1) && home(p.el) !== home(q.el)) return NO(of > 1 ? `This is drawn ${of} times by the same line: it can move among its own, not leave them.` : `There it would show up ${to.of} times: those are drawn by the same line.`);
   if (y.start >= x.start && y.end <= x.end) return NO('It cannot go into itself.');
   for (const [name, b1] of local(p.el)) if (q.el.path.scope.getBinding(name) !== b1) return NO('It uses something that only exists where it is now.');
   const near = q.el.parent.children, i = near.indexOf(y), next = near[i + (side === 'after' ? 1 : -1)], pad = /(?:^|\n)([ \t]*)[^\n]*$/.exec(code.slice(0, y.start))[1];
@@ -216,9 +283,14 @@ export function setItem(code, Babel, { start, jsx }) {
   const root = one.elements.find((e) => e.node.start === 1);
   if (!root || root.node.end !== jsx.length + 1) return NO('The new version is not one element.');
   const old = code.slice(el.node.start, el.node.end);
-  for (const [does] of old.matchAll(/\son[A-Z]\w+=/g)) if (!jsx.includes(does.trim())) return NO('The new version lost what happens on a click.');
+  const flatly = (t) => t.replace(/\s/g, ''), said = flatly(jsx);
+  const inner = (e) => e.path.node.openingElement.attributes.filter((a) => a.type === 'JSXAttribute' && /^on[A-Z]|^ref$/.test(a.name.name)).map((a) => flatly(old.slice(a.start - el.node.start, a.end - el.node.start)));
+  for (const does of all.elements.filter((e) => e.node.start >= el.node.start && e.node.end <= el.node.end).flatMap(inner)) if (!said.includes(does)) return NO('The new version lost what happens on a click.');
+  if (one.elements.some((e) => /^(?:input|img|br|hr|source|wbr)$/.test(e.node.openingElement.name.name) && e.node.children.some(real))) return NO('The new version is not whole.');
   // {item.name} in it would become one fixed text for all
-  for (const [value] of old.matchAll(/\{\s*[a-z_$][\w$]*(?:\.[\w$]+)+\s*\}/gi)) if (!jsx.replace(/\s/g, '').includes(value.replace(/\s/g, ''))) return NO('The new version lost what comes from the data.');
+  const VALUE = /\{\s*[a-z_$][\w$]*(?:\??\.[\w$]+)*\s*\}/gi, whole = flatly(code);
+  for (const [value] of old.matchAll(VALUE)) if (!said.includes(flatly(value))) return NO('The new version lost what comes from the data.');
+  for (const [value] of jsx.matchAll(VALUE)) if (value.includes('.') && !whole.includes(flatly(value).slice(1, -1))) return NO('The new version shows a value the page does not have.');
   const next = put(code, el.node.start, el.node.end, jsx), known = new Set(all.globals), odd = read(next.code, Babel).globals.filter((g) => !known.has(g) && !/^(?:React|ReactDOM|window|document|console|Math|Date|Number|String|Array|Object|JSON|Intl|undefined|navigator|location|setTimeout|clearTimeout|alert|DataChart|Photo|DATA)$/.test(g));
   return odd.length ? NO(`The new version uses ${odd[0]}, which the page does not have.`) : { ...next, start };
 }

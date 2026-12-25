@@ -121,6 +121,7 @@
 
   /** Type over one piece of text. Enter or a click elsewhere keeps it, Escape does not. */
   function type(el, x, y) {
+    if (asking) return;
     const list = words(el); if (!list.length) return send('notext');
     const at = x === undefined ? null : document.caretRangeFromPoint?.(x, y)?.startContainer, node = list.includes(at) ? at : list[0];
     const was = node.data.replace(/\s+/g, ' ').trim(), same = twins(el).flatMap(words).filter((n) => n.data.replace(/\s+/g, ' ').trim() === was);
@@ -144,6 +145,7 @@
   }
   const keys = (e) => {
     if (typing) { e.stopImmediatePropagation(); if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); finish(true); } else if (e.key === 'Escape') { e.preventDefault(); finish(false); } return; }
+    if (e.isComposing || e.keyCode === 229 || e.key === 'Dead') return;       // a letter in the making
     const meta = e.metaKey || e.ctrlKey;
     if (e.key === 'Escape' && drag) { e.preventDefault(); return drop(false); }
     if (e.key === 'Escape') { e.preventDefault(); if (it) choose(null); else { stop(); send('unpick'); } }
@@ -159,7 +161,7 @@
   };
 
   // ---- moving and sizing with the mouse
-  let dropped = -1e4, nudging = 0;
+  let dropped = -1e4;
   const alike = (el) => { const l = twins(el); return l.length ? l : [el]; };
   const shift = (el) => { const v = getComputedStyle(el).translate; return !v || v === 'none' ? [0, 0] : [parseFloat(v) || 0, parseFloat(v.split(' ')[1]) || 0]; };
   const placed = (el) => /absolute|fixed/.test(getComputedStyle(el).position);
@@ -173,7 +175,7 @@
   function nudge(el, e) {
     const [x, y] = shift(el), n = e.shiftKey ? 10 : 1, d = { ArrowLeft: [-n, 0], ArrowRight: [n, 0], ArrowUp: [0, -n], ArrowDown: [0, n] }[e.key];
     const to = `${x + d[0]}px ${y + d[1]}px`; for (const t of alike(el)) t.style.translate = to;
-    clearTimeout(nudging); nudging = setTimeout(() => sized(el, { translate: to }), 450);
+    send('nudge', { s: +el.dataset.s, translate: to });       // the studio gathers them
   }
   function down(e) {
     if (typing?.el.contains(e.target)) return;
@@ -184,14 +186,14 @@
     drag = { h, el, x: e.clientX, y: e.clientY, css: alike(el).map((t) => [t, t.getAttribute('style')]) };
   }
   function begin(e) {
-    const { el, h } = drag; drag.on = true; if (el !== it) choose(el); hover.style.display = 'none'; focus();
+    const { el, h } = drag; drag.on = true; send('hold'); if (el !== it) choose(el); hover.style.display = 'none'; focus();
     const cs = getComputedStyle(el), r = el.getBoundingClientRect(); document.documentElement.style.cursor = h ? { e: 'ew-resize', s: 'ns-resize', se: 'nwse-resize' }[h] : 'grabbing';
     Object.assign(drag, { r, from: shift(el), free: !h && (e.altKey || placed(el)), size: parseFloat(cs.fontSize), text: words(el).length > 0, pic: /^(?:img|svg|video|canvas)$/i.test(el.tagName), row: /flex/.test(getComputedStyle(el.parentElement).display) && !/column/.test(getComputedStyle(el.parentElement).flexDirection), pad: cs.boxSizing === 'content-box' ? [parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight) + parseFloat(cs.borderLeftWidth) + parseFloat(cs.borderRightWidth), parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) + parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth)] : [0, 0], w: r.width, style: {} });
   }
   const put = (style) => { Object.assign(drag.style, style); for (const t of alike(drag.el)) Object.assign(t.style, style); };
   function resize(e) {
     const { el, h, r, text, pic, pad } = drag, dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-    if (el.dataset.chart) { drag.height = Math.round(Math.max(120, Math.min(900, +el.dataset.chart.split(' ')[1] + dy))); for (const d of el.children) if (d.querySelector?.('canvas')) d.style.height = drag.height + 'px'; return; }
+    if (el.dataset.chart) { drag.height = Math.round(Math.max(120, Math.min(900, +el.dataset.chart.split(' ')[1] + dy))); for (const d of el.children) if (d.querySelector?.('canvas')) { if (!drag.css.some(([t]) => t === d)) drag.css.push([d, d.getAttribute('style')]); d.style.height = drag.height + 'px'; } return; }
     // the corner of words makes them larger, as in every drawing program; their box follows
     if (text && h === 'se') return put({ fontSize: Math.round(Math.max(8, Math.min(260, drag.size * Math.max(0.2, 1 + (dx + dy) / (r.width + r.height)))) * 10) / 10 + 'px' });
     if (h !== 's') {
@@ -240,7 +242,7 @@
     const d = drag; drag = null; if (!d) return; line.style.display = 'none'; document.documentElement.style.cursor = 'default';
     if (!d.on) return;
     dropped = performance.now(); const back = () => { for (const [t, css] of d.css) css === null ? t.removeAttribute('style') : t.setAttribute('style', css); };
-    if (d.h || d.free) { if (!keep) { back(); if (d.height) send('again'); } else if (d.height) sized(d.el, {}, { height: String(d.height) }); else if (Object.keys(d.style).length) sized(d.el, d.style); return; }
+    if (d.h || d.free) { if (!keep) back(); else if (d.height) sized(d.el, {}, { height: String(d.height) }); else if (Object.keys(d.style).length) sized(d.el, d.style); return; }
     back(); if (keep && d.to?.can) send('dropped', { ...say(d.el), to: say(d.to.el), side: d.to.side }); else if (keep) send('nowhere', { why: d.to?.why });
   }
   const up = (e) => { if (typing?.el.contains(e.target)) return; e.preventDefault(); e.stopImmediatePropagation(); drop(true); };

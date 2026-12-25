@@ -229,7 +229,7 @@ export function item({ html, name, change, jsx, text = '', data = {}, looks = fa
 /** New words for one text of the page: [system, user]. */
 export const wording = ({ html, text, change }) => ['You write the texts of web pages. You get one text of a page and what should be different about it. Answer with the new text only, about as long as the old one unless the request says otherwise: no quotation marks, no explanation. Keep its facts.', `The page: "${titleOf(html)}".\n\nThe text: ${text}\n\nChange: ${change}`];
 /** Requests about what a text says, not about how it looks. */
-export const isWording = (t) => /\b(?:re-?writ\w*|writ\w*|re-?word\w*|phras\w*|re-?phras\w*|say\w*|sentences?|words?|wording|text|tone|friendl\w*|formal\w*|translat\w*|simpl\w*|short(?:er|en)|longer|catch\w*|punch\w*|spelling|typos?|grammar)\b/i.test(t) && !/colou?r|background|font|size|big|large|small|bold|italic|underlin|align|cent(?:er|re)|spac|border|corner|dark|light\b/i.test(t) && !colourOf(t);
+export const isWording = (t) => /\b(?:re-?writ\w*|writ\w*|re-?word\w*|phras\w*|re-?phras\w*|say\w*|sentences?|words?|wording|text|tone|friendl\w*|formal\w*|translat\w*|simpl\w*|short(?:er|en)|longer|catch\w*|punch\w*|spelling|typos?|grammar)\b/i.test(t) && !/colou?r|background|font|size|big|large|small|bold|italic|underlin|align|cent(?:er|re)|spac|border|corner|dark|light|upper-?case|lower-?case|capital|shadow|hid(?:e|den)|show|animat|move|position|column|row\b/i.test(t) && !colourOf(t);
 /**
  * Rules for one element only: `own` is a selector that no other element has. Each rule holds for the
  * element itself and for what is inside it, wherever in the rule's selector they stand. Variables set
@@ -241,11 +241,19 @@ export function onlyFor(own, rules) {
     if (/^(?::root|html|body|#root|\*)$/.test(sel)) return [own];
     const parts = sel.match(/(?:\[[^\]]*\]|\([^)]*\)|[^\s>+~[(])+|\s*[>+~]\s*|\s+/g) || [sel];
     // .hero .title → the title itself inside a hero, the hero itself, or either inside the element
-    const at = parts.map((p, i) => (/^\s*[>+~]?\s*$/.test(p) ? -1 : i)).filter((i) => i >= 0);
+    // h1 + p with the h1 chosen would be the paragraph after it: from the marked place on, only downwards
+    const at = parts.map((p, i) => (/^\s*[>+~]?\s*$/.test(p) || parts.slice(i).some((x) => /^\s*[+~]\s*$/.test(x)) ? -1 : i)).filter((i) => i >= 0);
     return [...at.map((i) => parts.map((p, j) => (j === i ? p.replace(/^((?:[\w-]+|\*)?(?:[.#][\w-]+|\[[^\]]*\])*)/, `$1${own}`) : p)).join('')), `${own} ${sel}`];
   };
-  return print(rulesOf(rules).map((r) => (/keyframes/i.test(r.at) ? r : { ...r, sel: [...new Set(outside(r.sel).flatMap(scope))].join(', ') })));
+  // an animation gets a name of its own, or it would be another one for the rest of the page
+  const list = rulesOf(rules).filter((r) => !r.sel.startsWith('@') || /^@(?:-webkit-)?keyframes\b/.test(r.sel)), names = list.map((r) => /^@\S+\s+([\w-]+)/.exec(r.sel)?.[1]).filter(Boolean), tail = own.replace(/\W+/g, '-');
+  const called = (t) => names.reduce((x, n) => x.replace(new RegExp(`(?<![\\w-])${n}(?![\\w-])`, 'g'), n + tail), t);
+  return print(list.map((r) => (r.sel.startsWith('@') ? { ...r, sel: called(r.sel) } : { ...r, body: r.body.replace(/(animation(?:-name)?\s*:)([^;]*)/g, (_, a, b) => a + called(b)), sel: [...new Set(outside(r.sel).flatMap(scope))].join(', ') })));
 }
+/** Which of the styles set on the element itself these rules would like to change: 'color' for a rule with color. */
+export const clash = (rules, styles) => { const set = new Set([...rules.matchAll(/([\w-]+)\s*:/g)].map((m) => m[1].replace(/-(\w)/g, (_, c) => c.toUpperCase()))); return styles.filter((k) => set.has(k) || (/^background/.test(k) && set.has('background')) || (/^font/.test(k) && set.has('font')) || (/^border/.test(k) && set.has('border')) || (/^(padding|margin)/.test(k) && set.has(/^[a-z]+/.exec(k)[0]))); };
+/** The same rules, said so that they hold against a style on the element itself. */
+export const firmly = (rules) => rules.replace(/([^;{}]+:[^;{}]+?)(\s*!important)?\s*;/g, '$1 !important;');
 /** A class for an element that no other has yet. */
 export const freshClass = (html) => { let n = 1; while (html.includes(`edit-${n}`)) n++; return `edit-${n}`; };
 
@@ -327,7 +335,7 @@ export const lost = (html, request) => [...new Set(request.match(/\p{Lu}[\p{L}\p
 export function newRules(html, rules) {
   const key = (r) => (r.at + r.sel + r.body).replace(/[\s;]/g, ''), have = new Set(rulesOf(css(html)).map(key)), set = new Set([...(css(html) + rules).matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
   const value = (d) => d.replace(/var\((--[\w-]+)\)/g, (all, n) => (set.has(n) ? all : colourOf(n) || '...'));
-  const real = (r) => ({ ...r, body: r.body.split(';').map(value).filter((d) => /:/.test(d) && !/\.\.\.|…/.test(d)).map((d) => d.trim() + ';').join(' ') });
+  const real = (r) => (r.sel.startsWith('@') ? r : { ...r, body: r.body.split(';').map(value).filter((d) => /:/.test(d) && !/\.\.\.|…/.test(d)).map((d) => d.trim() + ';').join(' ') });
   return print(rulesOf(rules).map(real).filter((r) => r.body && !have.has(key(r))));
 }
 

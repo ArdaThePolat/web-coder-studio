@@ -103,7 +103,7 @@ export function fit() {
   const room = [Math.max(W, wide * scale + side * 2), Math.max(H, high + pad * 2)];
   Object.assign($('room').style, { width: room[0] + 'px', height: room[1] + 'px' });
   // scroll bars that take up space would keep each other alive when everything fits again
-  $('pan').style.overflow = room[0] > W + 1 || room[1] > H + 1 ? 'auto' : 'hidden';
+  $('pan').style.overflowX = room[0] > W + 1 ? 'auto' : 'hidden'; $('pan').style.overflowY = room[1] > H + 1 ? 'auto' : 'hidden';
   sheet.classList.toggle('sized', !!width || scale < 1);
   const now = Math.round(scale * 100);
   $('zoom-now').textContent = now + '%';
